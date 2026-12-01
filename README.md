@@ -1,0 +1,83 @@
+# telopscope
+
+Estimate the style of a caption (telop) in an image and export it as JSON, CSS, and SVG.
+
+![telopscope: input, layer masks, exported JSON](docs/hero.png)
+
+## Features
+
+Estimates, from a region you specify:
+
+- Fill color and gradient
+- Multiple stroke (outline) layers, traced up to `max_dist = 60` px from the fill (`telopscope.layers.decompose_candidates`)
+- Glow
+- Drop shadow
+- Background plate
+- The closest typeface among the fonts you provide
+
+Exports to JSON, CSS, and SVG.
+
+The estimate is made by drawing candidate styles and comparing them with the image. `rmse` (0–255) in the result tells how well the estimate explains the image; values above about 21 mean the estimate is not reliable.
+
+## Install
+
+```bash
+pip install telopscope
+```
+
+Python 3.10 or later. GPU acceleration (CUDA) is optional:
+
+```bash
+pip install "telopscope[gpu]"
+```
+
+Without `torch`, or with `TELOPSCOPE_GPU=0`, telopscope runs on the CPU.
+
+## Python
+
+```python
+from telopscope import analyze
+
+result = analyze(
+    "frame.png",
+    region=(120, 860, 1800, 1010),  # x0, y0, x1, y1
+    text="サンプル",
+    font_dirs=["./fonts"],
+)
+
+result.to_json("style.json")
+result.to_css("style.css")
+result.to_svg("style.svg", text="サンプル")
+```
+
+`region` is a box around the caption with a small margin. Typeface matching runs only when `text` is given. Without `font_dirs`, the fonts installed in the OS and the folders in `TELOPSCOPE_FONT_DIRS` (separated by `os.pathsep`) are used.
+
+## CLI
+
+```bash
+telopscope analyze frame.png --region 120,860,1800,1010 --text サンプル --font-dir ./fonts --out style.json --css style.css --svg style.svg
+```
+
+## Output
+
+| Format | Contents |
+|---|---|
+| JSON | `fill`, `borders` (outside to inside, `width` in px and `color`), `shadow`, `glow`, `glow_outer`, `extrude`, `plate`, `fonts` (ranked), `rmse` |
+| CSS | One rule: font, fill (`color` or `linear-gradient`), the outermost stroke as `-webkit-text-stroke` with `paint-order`, glow and shadow as `text-shadow`, plate as background. Every stroke layer is also written as `--telopscope-stroke-<n>-width` / `-color` |
+| SVG | `<text>` elements stacked from the outermost stroke to the fill, with glow, shadow, and plate. Glyphs are drawn by the font of the program that displays the SVG |
+
+## Limits
+
+- telopscope does not read the text in the image (no OCR). Pass `text` for typeface matching.
+- One caption line per call works best.
+- Each call takes from a few seconds to a few minutes on the CPU, depending on the size and the effects.
+
+## About
+
+telopscope was extracted from Lumivid, a desktop app that learns the editing style of a reference video, reproduces it on your own footage, and lets you fine-tune the result in a panel. https://lumivid.jp
+
+Built by an independent developer.
+
+## License
+
+MIT. The fonts in `tests/fonts/` are used only by the tests, are not included in the package, and are licensed under the SIL Open Font License (see the `*-OFL.txt` files next to them).
