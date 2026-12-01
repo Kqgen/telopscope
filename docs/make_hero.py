@@ -25,7 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FONTS = ROOT / "tests" / "fonts"
 W, H = 900, 220
 PAD, HEAD, ROW_FOOT = 32, 156, 144
-BG, INK, SUB = "#F9F8F7", "#211E1A", "#64748B"
+BG, INK, SUB, FAINT, SWATCH_EDGE = "#F9F8F7", "#211E1A", "#64748B", "#94A3B8", "#CBD5E1"
+SWATCH_GAP = 6
 FACES = (("BIZ UDPGothic", "BIZUDPGothic-Bold.ttf", "bold"), ("BIZ UDPGothic", "BIZUDPGothic-Bold.ttf", "normal"),
          ("Noto Sans JP", "NotoSansJP-Bold.otf", "bold"), ("Noto Sans JP", "NotoSansJP-Bold.otf", "normal"),
          ("Noto Serif JP", "NotoSerifJP-Black.otf", "900"), ("Noto Serif JP", "NotoSerifJP-Black.otf", "normal"),
@@ -168,37 +169,49 @@ def label(size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(str(FONTS / "NotoSansJP-Bold.otf"), size)
 
 
-def paint_text(paint) -> str:
+Token = str | tuple[str]
+
+
+def paint_tokens(paint) -> list[Token]:
     gradient = paint.get("gradient") if isinstance(paint, dict) else None
     if not gradient:
-        return str(paint)
-    colors = gradient["colors"]
-    return f"gradient {len(colors)} stops {colors[0]}→{colors[-1]}"
+        return [(str(paint),)]
+    return [*((c,) for c in gradient["colors"]), " gradient"]
 
 
-def values_line(style: dict) -> str:
-    parts = [f"fill {paint_text(style['fill'])}"]
+def value_tokens(style: dict) -> list[Token]:
+    parts = [["fill ", *paint_tokens(style["fill"])]]
     if style.get("borders"):
-        parts.append("stroke " + " + ".join(f"{b['width']:g}px {paint_text(b['color'])}" for b in style["borders"]))
+        outline = ["outline"]
+        for i, b in enumerate(style["borders"]):
+            outline += [" + " if i else " ", f"{round(b['width'], 1):g}px ", *paint_tokens(b["color"])]
+        parts.append(outline)
     if style.get("shadow"):
-        sh = style["shadow"]
-        parts.append(f"shadow {math.hypot(sh['dx'], sh['dy']):.1f}px blur {sh['blur']:.1f}")
+        parts.append([f"shadow {math.hypot(style['shadow']['dx'], style['shadow']['dy']):.1f}px"])
     if style.get("glow"):
-        parts.append(f"glow {style['glow']['spread']:.1f}px blur {style['glow']['blur']:.1f} {style['glow']['color']}")
+        parts.append([f"glow {style['glow']['spread']:.1f}px ", (style["glow"]["color"],)])
     if style.get("plate"):
-        parts.append(f"plate {style['plate']['color']} radius {style['plate']['radius']:g}")
-    return " / ".join(parts)
+        parts.append(["plate ", (style["plate"]["color"],)])
+    out: list[Token] = []
+    for i, part in enumerate(parts):
+        out += ([" / "] if i else []) + part
+    return out
 
 
-def wrapped(text: str, width: int, font: ImageFont.FreeTypeFont) -> list[str]:
-    lines = [""]
-    for part in text.split(" / "):
-        joined = f"{lines[-1]} / {part}" if lines[-1] else part
-        if lines[-1] and font.getlength(joined) > width:
-            lines.append(part)
+def draw_tokens(draw: ImageDraw.ImageDraw, x: float, y: float, tokens: list[Token], size: int) -> None:
+    font, side = label(size), round(size * 0.8)
+    for token in tokens:
+        if isinstance(token, tuple):
+            top = y + round(size * 0.28)
+            draw.rectangle((x, top, x + side, top + side), fill=token[0], outline=SWATCH_EDGE)
+            x += side + SWATCH_GAP
         else:
-            lines[-1] = joined
-    return lines
+            draw.text((x, y), token, font=font, fill=FAINT)
+            x += font.getlength(token)
+
+
+def tokens_width(tokens: list[Token], size: int) -> float:
+    return sum(round(size * 0.8) + SWATCH_GAP if isinstance(t, tuple) else label(size).getlength(t) for t in tokens)
 
 
 def compose(styles: list[dict], work: Path) -> Image.Image:
@@ -215,11 +228,12 @@ def compose(styles: list[dict], work: Path) -> Image.Image:
         sheet.paste(Image.open(work / f"in{n}.png").convert("RGB"), (PAD, y))
         sheet.paste(Image.open(work / f"out{n}.png").convert("RGB"), (2 * PAD + W, y))
         draw.text((PAD, y + H + 10), case["name"], font=label(30), fill=INK)
-        if case.get("note"):
-            draw.text((PAD, y + H + 50), case["note"], font=label(28), fill=SUB)
         draw.text((2 * PAD + W, y + H + 10), f"rmse {style['rmse']:.1f}", font=label(30), fill=SUB)
-        for k, line in enumerate(wrapped(values_line(style), W, label(28))):
-            draw.text((2 * PAD + W, y + H + 50 + 34 * k), line, font=label(28), fill=SUB)
+        tokens = value_tokens(style)
+        size = next(s for s in range(28, 15, -1) if tokens_width(tokens, s) <= W or s == 16)
+        draw_tokens(draw, 2 * PAD + W, y + H + 50, tokens, size)
+        if case.get("note"):
+            draw.text((2 * PAD + W, y + H + 88), case["note"], font=label(28), fill=SUB)
     foot = HEAD + len(CASES) * row + 4
     draw.text((PAD, foot), "rmse is telopscope's own fit error (0–255; above ~21 is unreliable). The grey text under each output is the analyze() result.",
               font=label(28), fill=SUB)
