@@ -15,7 +15,7 @@ from PIL import Image
 from playwright.sync_api import sync_playwright
 
 import telopscope
-from make_hero import FONTS, ROOT, SUB, TEXT, _fit, _font, _panel, caption_background, input_panel, layer_tiles, layers_panel, synthetic_caption
+from make_layers import FONTS, ROOT, SUB, TEXT, _fit, _font, _panel, caption_background, input_panel, layer_tiles, layers_panel, synthetic_caption
 
 EDITED = "自由に変更！"
 FACES = (("Zen Kaku Gothic New", "ZenKakuGothicNew-Black.ttf", "900"), ("Zen Kaku Gothic New", "ZenKakuGothicNew-Bold.ttf", "700"),

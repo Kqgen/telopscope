@@ -2,7 +2,9 @@
 
 Estimate the style of a caption (telop) in an image and export it as JSON, CSS, and SVG.
 
-![telopscope: input, layer masks, exported JSON](docs/hero.png)
+![telopscope: four synthetic captions (left) and the same captions redrawn from the estimated values with to_svg() in a browser (right)](docs/hero.png)
+
+Left: synthetic captions drawn with OFL fonts. Right: the SVG that telopscope exports from its estimate, rendered in a browser over the same background. `rmse` is telopscope's own fit error (0–255).
 
 ## Features
 
@@ -65,6 +67,8 @@ telopscope analyze frame.png --region 120,860,1800,1010 --text サンプル --fo
 | JSON | `fill`, `borders` (outside to inside, `width` in px and `color`), `shadow`, `glow`, `glow_outer`, `extrude`, `plate`, `fonts` (ranked), `rmse` |
 | CSS | One rule: font, fill (`color` or `linear-gradient`), the outermost stroke as `-webkit-text-stroke` with `paint-order`, glow and shadow as `text-shadow`, plate as background. Every stroke layer is also written as `--telopscope-stroke-<n>-width` / `-color` |
 | SVG | `<text>` elements stacked from the outermost stroke to the fill, with glow, shadow, and plate. Glyphs are drawn by the font of the program that displays the SVG |
+
+![telopscope: input, layer masks, exported JSON](docs/layers.png)
 
 ## Limits
 

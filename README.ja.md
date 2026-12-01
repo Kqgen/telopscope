@@ -2,7 +2,9 @@
 
 画像の中のテロップ（字幕・キャプション）の書き方を推定し、JSON・CSS・SVG に書き出します。
 
-![telopscope: 入力、層のマスク、書き出した JSON](docs/hero.png)
+![telopscope: 合成した 4 種のテロップ（左）と、推定した値から to_svg() で描き直してブラウザで表示した物（右）](docs/hero.png)
+
+左は OFL のフォントで描いた合成のテロップです。右は telopscope が推定した値から書き出した SVG を、同じ背景の上でブラウザに表示した物です。`rmse` は telopscope 自身が出す当てはまりの誤差（0〜255）です。
 
 ## 機能
 
@@ -65,6 +67,8 @@ telopscope analyze frame.png --region 120,860,1800,1010 --text サンプル --fo
 | JSON | `fill`、`borders`（外側から内側へ。`width` は px、`color`）、`shadow`、`glow`、`glow_outer`、`extrude`、`plate`、`fonts`（近い順）、`rmse` |
 | CSS | 規則 1 つ。フォント、塗り（`color` か `linear-gradient`）、一番外の縁を `paint-order` 付きの `-webkit-text-stroke`、光彩と影を `text-shadow`、背景プレートを背景で表します。縁の全部の層は `--telopscope-stroke-<n>-width` / `-color` にも書きます |
 | SVG | 一番外の縁から塗りまでを重ねた `<text>` 要素と、光彩・影・背景プレート。字形は SVG を表示するプログラムのフォントで描かれます |
+
+![telopscope: 入力、層のマスク、書き出した JSON](docs/layers.png)
 
 ## 制限
 
