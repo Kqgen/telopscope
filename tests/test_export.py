@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import numpy as np
 
 from telopscope import export
+
+FONT = Path(__file__).resolve().parent / "fonts" / "NotoSerifJP-Black.otf"
 
 STYLE = {
     "fill": {"gradient": {"colors": ["#FFFFFF", "#FFE600"], "angle": 90.0}},
@@ -77,3 +80,17 @@ def test_svg_draws_the_plate_where_and_as_large_as_it_was_found_and_centers_the_
     texts = root.findall(f".//{ns}text")
     assert all(float(t.get("x")) == 640.5 and float(t.get("y")) == 180.5 for t in texts)
     assert all(t.get("text-anchor") == "middle" and t.get("dominant-baseline") == "central" for t in texts)
+
+
+def test_svg_gradient_spans_the_ink_of_each_layer_like_the_fit_does() -> None:
+    font = dict(STYLE["fonts"][0], path=str(FONT), family="Noto Serif JP", size=120, tracking=0.0, palt=False)
+    style = dict(STYLE, fonts=[font], plate=None, glow=None, borders=[{"width": 8.0, "color": {"gradient": {"colors": ["#000000", "#FFFFFF"], "angle": 90.0}}}])
+    root = ET.fromstring(export.to_svg(style, text="金賞受賞"))
+    ns = "{http://www.w3.org/2000/svg}"
+    grads = {g.get("id"): g for g in root.iter(f"{ns}linearGradient")}
+    assert all(g.get("gradientUnits") == "userSpaceOnUse" for g in grads.values())
+    base = float(root.find(f".//{ns}text").get("y"))
+    fill_top, fill_bottom = (float(grads["fill"].get(k)) for k in ("y1", "y2"))
+    assert base - 120 < fill_top < base - 80 and base - 5 < fill_bottom < base + 15
+    stroke_top, stroke_bottom = (float(grads["stroke0"].get(k)) for k in ("y1", "y2"))
+    assert abs(fill_top - stroke_top - 8) < 0.01 and abs(stroke_bottom - fill_bottom - 8) < 0.01

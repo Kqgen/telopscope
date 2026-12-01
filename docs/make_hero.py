@@ -8,6 +8,7 @@ python docs/make_hero.py [作業フォルダ]
 """
 from __future__ import annotations
 
+import math
 import re
 import sys
 import tempfile
@@ -23,7 +24,7 @@ import telopscope
 ROOT = Path(__file__).resolve().parents[1]
 FONTS = ROOT / "tests" / "fonts"
 W, H = 900, 220
-PAD, HEAD, ROW_FOOT = 32, 128, 64
+PAD, HEAD, ROW_FOOT = 32, 156, 144
 BG, INK, SUB = "#F9F8F7", "#211E1A", "#64748B"
 FACES = (("BIZ UDPGothic", "BIZUDPGothic-Bold.ttf", "bold"), ("BIZ UDPGothic", "BIZUDPGothic-Bold.ttf", "normal"),
          ("Noto Sans JP", "NotoSansJP-Bold.otf", "bold"), ("Noto Sans JP", "NotoSansJP-Bold.otf", "normal"),
@@ -101,7 +102,7 @@ def plate(text: str, back: np.ndarray) -> np.ndarray:
 CASES = (
     dict(name="Gold gradient fill + dark outline + shadow", text="金賞受賞", draw=gold, back=((40, 60, 120), (15, 20, 50))),
     dict(name="Double outline + shadow", text="テロップ解析", draw=double_stroke, back=((70, 130, 200), (30, 40, 90))),
-    dict(name="Neon glow", text="ライブ配信中", draw=neon, back=((20, 24, 40), (50, 40, 70))),
+    dict(name="Neon glow", note="The thin cyan outline is read as part of the glow (see Limits)", text="ライブ配信中", draw=neon, back=((20, 24, 40), (50, 40, 70))),
     dict(name="Background plate", text="本日のまとめ", draw=plate, back=((200, 150, 90), (90, 60, 140))),
 )
 
@@ -127,7 +128,7 @@ def page_html(n: int, work: Path, shift: tuple[int, int]) -> Path:
     faces = "".join(f'@font-face{{font-family:"{fam}";src:url("{(FONTS / fn).as_uri()}");font-weight:{wt};}}' for fam, fn, wt in FACES)
     html = work / f"page{n}.html"
     html.write_text(f'<!doctype html><meta charset="utf-8"><style>{faces}html,body{{margin:0;width:{W}px;height:{H}px;overflow:hidden}}'
-                    f'body{{background:url("{(work / f"bg{n}.png").as_uri()}")}}svg{{position:absolute;left:{left}px;top:{top}px}}</style>{svg}',
+                    f'*{{-webkit-font-smoothing:antialiased}}body{{background:url("{(work / f"bg{n}.png").as_uri()}")}}svg{{position:absolute;left:{left}px;top:{top}px}}</style>{svg}',
                     encoding="utf-8")
     return html
 
@@ -167,6 +168,39 @@ def label(size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(str(FONTS / "NotoSansJP-Bold.otf"), size)
 
 
+def paint_text(paint) -> str:
+    gradient = paint.get("gradient") if isinstance(paint, dict) else None
+    if not gradient:
+        return str(paint)
+    colors = gradient["colors"]
+    return f"gradient {len(colors)} stops {colors[0]}→{colors[-1]}"
+
+
+def values_line(style: dict) -> str:
+    parts = [f"fill {paint_text(style['fill'])}"]
+    if style.get("borders"):
+        parts.append("stroke " + " + ".join(f"{b['width']:g}px {paint_text(b['color'])}" for b in style["borders"]))
+    if style.get("shadow"):
+        sh = style["shadow"]
+        parts.append(f"shadow {math.hypot(sh['dx'], sh['dy']):.1f}px blur {sh['blur']:.1f}")
+    if style.get("glow"):
+        parts.append(f"glow {style['glow']['spread']:.1f}px blur {style['glow']['blur']:.1f} {style['glow']['color']}")
+    if style.get("plate"):
+        parts.append(f"plate {style['plate']['color']} radius {style['plate']['radius']:g}")
+    return " / ".join(parts)
+
+
+def wrapped(text: str, width: int, font: ImageFont.FreeTypeFont) -> list[str]:
+    lines = [""]
+    for part in text.split(" / "):
+        joined = f"{lines[-1]} / {part}" if lines[-1] else part
+        if lines[-1] and font.getlength(joined) > width:
+            lines.append(part)
+        else:
+            lines[-1] = joined
+    return lines
+
+
 def compose(styles: list[dict], work: Path) -> Image.Image:
     row = H + ROW_FOOT
     sheet = Image.new("RGB", (2 * W + 3 * PAD, HEAD + len(CASES) * row + 92), BG)
@@ -175,16 +209,21 @@ def compose(styles: list[dict], work: Path) -> Image.Image:
     draw.text((PAD, 74), "A synthetic caption drawn with an OFL font", font=label(28), fill=SUB)
     draw.text((2 * PAD + W, 14), "Output: redrawn from the values", font=label(42), fill=INK)
     draw.text((2 * PAD + W, 74), "analyze() → to_svg(), rendered in a browser", font=label(28), fill=SUB)
+    draw.text((2 * PAD + W, 112), "over the input's background (the SVG has none)", font=label(28), fill=SUB)
     for n, (case, style) in enumerate(zip(CASES, styles)):
         y = HEAD + n * row
         sheet.paste(Image.open(work / f"in{n}.png").convert("RGB"), (PAD, y))
         sheet.paste(Image.open(work / f"out{n}.png").convert("RGB"), (2 * PAD + W, y))
         draw.text((PAD, y + H + 10), case["name"], font=label(30), fill=INK)
-        draw.text((2 * PAD + W, y + H + 10), f"rmse {style['rmse']:.1f}  (0–255; above ~21 is unreliable)", font=label(30), fill=SUB)
+        if case.get("note"):
+            draw.text((PAD, y + H + 50), case["note"], font=label(28), fill=SUB)
+        draw.text((2 * PAD + W, y + H + 10), f"rmse {style['rmse']:.1f}", font=label(30), fill=SUB)
+        for k, line in enumerate(wrapped(values_line(style), W, label(28))):
+            draw.text((2 * PAD + W, y + H + 50 + 34 * k), line, font=label(28), fill=SUB)
     foot = HEAD + len(CASES) * row + 4
-    draw.text((PAD, foot), "rmse is telopscope's own fit error. The SVG has no background, so it is shown over the input's background;",
-              font=label(26), fill=SUB)
-    draw.text((PAD, foot + 40), "without a plate it has no position either, so it is centred on the input caption.", font=label(26), fill=SUB)
+    draw.text((PAD, foot), "rmse is telopscope's own fit error (0–255; above ~21 is unreliable). The grey text under each output is the analyze() result.",
+              font=label(28), fill=SUB)
+    draw.text((PAD, foot + 42), "Rows without a plate have no position in the SVG, so they are centred on the input caption.", font=label(28), fill=SUB)
     return sheet
 
 

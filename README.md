@@ -4,7 +4,7 @@ Estimate the style of a caption (telop) in an image and export it as JSON, CSS, 
 
 ![telopscope: four synthetic captions (left) and the same captions redrawn from the estimated values with to_svg() in a browser (right)](docs/hero.png)
 
-Left: synthetic captions drawn with OFL fonts. Right: the SVG that telopscope exports from its estimate, rendered in a browser over the same background. `rmse` is telopscope's own fit error (0–255).
+Left: synthetic captions drawn with OFL fonts. Right: the SVG that telopscope exports from its estimate, rendered in a browser over the same background. The grey text under each output lists the main values from `analyze()`. `rmse` is telopscope's own fit error (0–255).
 
 ## Features
 
@@ -75,6 +75,8 @@ telopscope analyze frame.png --region 120,860,1800,1010 --text サンプル --fo
 - telopscope does not read the text in the image (no OCR). Pass `text` for typeface matching.
 - One caption line per call works best.
 - Each call takes from a few seconds to a few minutes on the CPU, depending on the size and the effects.
+- A strong glow whose brightest part is saturated comes out narrower than the input, with a thicker bright core (the neon row above). The glow is modelled as a widened, blurred outline at most fully opaque.
+- In CSS, `linear-gradient` covers the element's line box, not the glyphs, so the bright ends of a vertical gradient partly fall outside the letters. The SVG maps the gradient onto the glyphs when the font file named in the result can be read.
 
 ## About
 

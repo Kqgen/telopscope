@@ -3,25 +3,58 @@
 
 縁の層は、塗りの外形からその層の外端までの累積の太さの 2 倍の stroke（角は丸）で描く。落ち影は一番外の形をずらしてぼかした物、
 光彩は一番外の形を spread 広げてぼかした物、背景プレートは角丸の矩形。字形はブラウザ（SVG を表示する側）のフォントで描かれる。
+グラデは解析と同じく層の字の外接範囲で 0→1 に掛ける（フォントのファイルが読めない時は <text> の箱）。
 """
 from __future__ import annotations
 
 import math
 from html import escape
 
+from ..render import FontRef
 from .style import font_family, gradient_of, gradient_stops, public_style, stroke_layers, top_font
 
 _JOIN = 'stroke-linejoin="round" stroke-linecap="round"'
 
 
-def _paint(paint, gid: str, defs: list[str]) -> str:
+def _ink_box(font: dict | None, text: str, size: float, tracking: float, x: float, y: float, centered: bool):
+    """塗りの字の外接範囲（SVG の座標）。解析のグラデの位置はこの範囲で 0→1。フォントのファイルが読めない時は None。"""
+    if not font or not font.get("path") or not text:
+        return None
+    try:
+        face = FontRef(str(font["path"]), int(font.get("index") or 0), font.get("variation")).load(max(int(round(size)), 1))
+    except (OSError, ValueError):
+        return None
+    mask, (ox, oy) = face.getmask2(text, mode="L", anchor="ls")
+    bbox = mask.getbbox()
+    if not bbox:
+        return None
+    x0, y0, x1, y1 = bbox[0] + ox, bbox[1] + oy, bbox[2] + ox, bbox[3] + oy
+    if centered:
+        ascent, descent = face.getmetrics()
+        x -= (face.getlength(text) + tracking * len(text)) / 2
+        y += (ascent - descent) / 2
+    return x + x0, y + y0, x + x1 + tracking * max(len(text) - 1, 0), y + y1
+
+
+def _gradient_line(a: float, box, grow: float) -> tuple[float, float, float, float, str]:
+    if box is None:
+        return 0.5 - math.cos(a) / 2, 0.5 - math.sin(a) / 2, 0.5 + math.cos(a) / 2, 0.5 + math.sin(a) / 2, ""
+    left, top, right, bottom = box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow
+    dx, dy = math.cos(a), math.sin(a)
+    proj = [x * dx + y * dy for x in (left, right) for y in (top, bottom)]
+    cx, cy = (left + right) / 2, (top + bottom) / 2
+    mid = cx * dx + cy * dy
+    lo, hi = min(proj) - mid, max(proj) - mid
+    return cx + dx * lo, cy + dy * lo, cx + dx * hi, cy + dy * hi, ' gradientUnits="userSpaceOnUse"'
+
+
+def _paint(paint, gid: str, defs: list[str], box=None, grow: float = 0.0) -> str:
     gradient = gradient_of(paint)
     if not gradient:
         return escape(str(paint or "#000000"))
-    a = math.radians(float(gradient.get("angle", 90)))
-    x1, y1, x2, y2 = (0.5 - math.cos(a) / 2, 0.5 - math.sin(a) / 2, 0.5 + math.cos(a) / 2, 0.5 + math.sin(a) / 2)
+    x1, y1, x2, y2, units = _gradient_line(math.radians(float(gradient.get("angle", 90))), box, grow)
     stops = "".join(f'<stop offset="{round(pos, 4)}" stop-color="{escape(color)}"/>' for pos, color in gradient_stops(gradient))
-    defs.append(f'<linearGradient id="{gid}" x1="{x1:.4f}" y1="{y1:.4f}" x2="{x2:.4f}" y2="{y2:.4f}">{stops}</linearGradient>')
+    defs.append(f'<linearGradient id="{gid}"{units} x1="{x1:.4f}" y1="{y1:.4f}" x2="{x2:.4f}" y2="{y2:.4f}">{stops}</linearGradient>')
     return f"url(#{gid})"
 
 
@@ -78,10 +111,11 @@ def to_svg(result: dict, text: str | None = None, padding: int = 40) -> str:
         blur = _blur_filter("shadow", shadow["blur"], defs) if float(shadow["blur"]) > 0 else ""
         parts.append(f'<g transform="translate({shadow["dx"]} {shadow["dy"]})" opacity="{shadow["opacity"]}">'
                      + _text(attrs, body, escape(shadow["color"]), escape(shadow["color"]), outer, blur) + "</g>")
+    ink = _ink_box(font, text, size, tracking, tx, ty, bool(plate))
     for n, (reach, paint) in enumerate(layers):
-        color = _paint(paint, f"stroke{n}", defs)
+        color = _paint(paint, f"stroke{n}", defs, ink, reach)
         parts.append(_text(attrs, body, color, color, reach))
-    parts.append(_text(attrs, body, _paint(style.get("fill"), "fill", defs)))
+    parts.append(_text(attrs, body, _paint(style.get("fill"), "fill", defs, ink)))
     group = "".join(parts)
     if scale_x != 1.0:
         group = f'<g transform="translate({tx:.2f} 0) scale({scale_x:g} 1) translate({-tx:.2f} 0)">{group}</g>'
