@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FONTS = ROOT / "tests" / "fonts"
 W, H = 900, 220
 PAD, HEAD, ROW_FOOT = 32, 156, 144
-BG, INK, SUB, FAINT, SWATCH_EDGE = "#F9F8F7", "#211E1A", "#64748B", "#94A3B8", "#CBD5E1"
+BG, INK, SUB, FAINT, SWATCH_EDGE = "#F9F8F7", "#211E1A", "#64748B", "#66768D", "#CBD5E1"
 SWATCH_GAP = 6
 FACES = (("BIZ UDPGothic", "BIZUDPGothic-Bold.ttf", "bold"), ("BIZ UDPGothic", "BIZUDPGothic-Bold.ttf", "normal"),
          ("Noto Sans JP", "NotoSansJP-Bold.otf", "bold"), ("Noto Sans JP", "NotoSansJP-Bold.otf", "normal"),
@@ -103,7 +103,7 @@ def plate(text: str, back: np.ndarray) -> np.ndarray:
 CASES = (
     dict(name="Gold gradient fill + dark outline + shadow", text="金賞受賞", draw=gold, back=((40, 60, 120), (15, 20, 50))),
     dict(name="Double outline + shadow", text="テロップ解析", draw=double_stroke, back=((70, 130, 200), (30, 40, 90))),
-    dict(name="Neon glow", note="The thin cyan outline is read as part of the glow (see Limits)", text="ライブ配信中", draw=neon, back=((20, 24, 40), (50, 40, 70))),
+    dict(name="Neon glow", note="Note: the input's thin cyan outline is read as glow (see Limits)", text="ライブ配信中", draw=neon, back=((20, 24, 40), (50, 40, 70))),
     dict(name="Background plate", text="本日のまとめ", draw=plate, back=((200, 150, 90), (90, 60, 140))),
 )
 
@@ -216,7 +216,7 @@ def tokens_width(tokens: list[Token], size: int) -> float:
 
 def compose(styles: list[dict], work: Path) -> Image.Image:
     row = H + ROW_FOOT
-    sheet = Image.new("RGB", (2 * W + 3 * PAD, HEAD + len(CASES) * row + 92), BG)
+    sheet = Image.new("RGB", (2 * W + 3 * PAD, HEAD + len(CASES) * row + 50), BG)
     draw = ImageDraw.Draw(sheet)
     draw.text((PAD, 14), "Input", font=label(42), fill=INK)
     draw.text((PAD, 74), "A synthetic caption drawn with an OFL font", font=label(28), fill=SUB)
@@ -237,7 +237,6 @@ def compose(styles: list[dict], work: Path) -> Image.Image:
     foot = HEAD + len(CASES) * row + 4
     draw.text((PAD, foot), "rmse is telopscope's own fit error (0–255; above ~21 is unreliable). The grey text under each output is the analyze() result.",
               font=label(28), fill=SUB)
-    draw.text((PAD, foot + 42), "Rows without a plate have no position in the SVG, so they are centred on the input caption.", font=label(28), fill=SUB)
     return sheet
 
 

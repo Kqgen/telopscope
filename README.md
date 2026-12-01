@@ -75,7 +75,7 @@ telopscope analyze frame.png --region 120,860,1800,1010 --text サンプル --fo
 - telopscope does not read the text in the image (no OCR). Pass `text` for typeface matching.
 - One caption line per call works best.
 - Each call takes from a few seconds to a few minutes on the CPU, depending on the size and the effects.
-- A strong glow whose brightest part is saturated comes out narrower than the input, with a thicker bright core (the neon row above). The glow is modelled as a widened, blurred outline at most fully opaque.
+- A thin solid outline under a strong glow is read as part of the glow, so no outline is returned (the neon row above: the input has a thin cyan outline inside its glow, and the result has none). A glow whose brightest part is saturated also comes out narrower than the input, with a thicker bright core. The glow is modelled as a widened, blurred outline at most fully opaque.
 - In CSS, `linear-gradient` covers the element's line box, not the glyphs, so the bright ends of a vertical gradient partly fall outside the letters. The SVG maps the gradient onto the glyphs when the font file named in the result can be read.
 
 ## About
