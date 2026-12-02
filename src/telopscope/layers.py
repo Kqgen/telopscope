@@ -1347,6 +1347,33 @@ def _drop_pockets(fill, runs, lbl):
     return fill if kept.sum() < (1 - POCKET_MAX_DROP) * fill.sum() else kept
 
 
+UNBORDERED_RING = 6
+UNBORDERED_SHARE = 0.5
+
+
+def _drop_unbordered(fill, runs, lbl):
+    if not runs:
+        return fill
+    ring = ndi.binary_dilation(fill, iterations=UNBORDERED_RING) & ~fill
+    groups = [np.isin(lbl, np.nonzero(_STATE.similar[r[0]])[0]) for r in runs]
+    border = max(groups, key=lambda g: int((g & ring).sum()))
+    whole = float(border[ring].mean()) if ring.any() else 0.0
+    cc, n = ndi.label(fill)
+    if n < 2 or whole <= 0.0:
+        return fill
+    keep = np.ones(n + 1, bool)
+    keep[0] = False
+    for c, sl in enumerate(ndi.find_objects(cc), start=1):
+        win = tuple(slice(max(0, s.start - UNBORDERED_RING), s.stop + UNBORDERED_RING) for s in sl)
+        piece = cc[win] == c
+        around = ndi.binary_dilation(piece, iterations=UNBORDERED_RING) & ~fill[win]
+        share = float(border[win][around].mean()) if around.any() else 1.0
+        if share < UNBORDERED_SHARE * whole:
+            keep[c] = False
+    kept = keep[cc]
+    return fill if kept.sum() < (1 - POCKET_MAX_DROP) * fill.sum() else kept
+
+
 def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7, max_dist=60) -> list:
     """塗りの候補ごとの層分解を、縁らしさの得点が高い順に top 個返す。最終判断は描き直しの誤差で行う。"""
     lab = to_lab(rgb)
@@ -1509,6 +1536,9 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
         if not t[5]:
             fill = fill | _rescue_dropped(t[9], fill, grad)
             fill = fill | _rescue_cut_pieces(fill, lbl, np.nonzero(_STATE.similar[t[1]])[0], edge, grad)
+        bordered = _drop_unbordered(fill, t[5], lbl)
+        if bordered.sum() < fill.sum():
+            fill, dist = bordered, ndi.distance_transform_edt(~bordered)
         words, joined = _word_fills(t[1], fill, t[5], lbl, cand, dist)
         best_i = t[1]
         if joined.any():

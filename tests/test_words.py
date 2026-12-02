@@ -30,3 +30,18 @@ def test_a_stroke_the_border_rings_less_fully_than_the_fill_is_not_a_word(monkey
     else:
         assert not words, "縁の色に塗りほど囲まれず背景に開いた画（背景の箱の枠など）を、別の色の語と取った"
 
+
+def test_a_fill_piece_without_the_border_around_it_is_dropped(monkeypatch) -> None:
+    from telopscope import layers
+
+    monkeypatch.setattr(layers._STATE, "similar", np.eye(3, dtype=bool), raising=False)
+    lbl = np.zeros((60, 200), np.int64)
+    lbl[5:55, 5:65] = 1
+    lbl[15:45, 15:55] = 2
+    lbl[5:55, 75:135] = 1
+    lbl[15:45, 85:125] = 2
+    lbl[20:40, 160:185] = 2
+    fill = lbl == 2
+    kept = layers._drop_unbordered(fill, [[1, 0, 10]], lbl)
+    assert kept[20:40, 160:185].sum() == 0, "縁に囲まれない塗りの色の塊（背景のアイコンなど）を字として残した"
+    assert kept[15:45, 15:55].all() and kept[15:45, 85:125].all(), "縁に囲まれた字の塊は残す"
