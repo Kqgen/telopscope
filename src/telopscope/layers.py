@@ -225,7 +225,7 @@ def _edge_mixture(merged, r, modes, fill_i, later):
     return _mix_distance(modes[short[0]].rgb, inside.rgb, modes[r[0]].rgb) < RING_MIX_DE
 
 
-def _merge_runs(runs, modes, fill_i, min_de=25.0, dist=None, lbl=None, flat=None, grad=None, wide=None):
+def _merge_runs(runs, modes, fill_i, min_de=25.0, dist=None, lbl=None, flat=None, grad=None, wide=None, beyond=()):
     """隣り合う区間の色が近ければ(輪郭の中間色など)1つにまとめる。塗りに近い色は塗りの一部とみなす。
 
     dist・lbl・flat を渡すと、色が近くても 1 つの層とみなせない 2 区間(_same_layer)はまとめない。
@@ -242,7 +242,7 @@ def _merge_runs(runs, modes, fill_i, min_de=25.0, dist=None, lbl=None, flat=None
                 merged.append(list(r))
                 continue
             if merged:
-                if grad is not None and _edge_mixture(merged, r, modes, fill_i, runs[k + 1:]):
+                if grad is not None and _edge_mixture(merged, r, modes, fill_i, list(runs[k + 1:]) + list(beyond)):
                     merged[-1][0] = r[0]
                 elif wide is not None and len(merged[-1]) == 3 and merged[-1][2] - merged[-1][1] < STACK_MIN_PX <= r[2] - r[1]:
                     wide[merged[-1][0], merged[-1][1]] = r[0]
@@ -421,9 +421,37 @@ def _drop_mixtures(runs, modes, fill_i, max_len=3, max_de=12.0, outside_rgb=None
 
 
 PURE_FILL_MIN_SHARE = 0.05  # 1位の色を「候補の色と縁の色の混ざり」とみなす、縁の色の割合の下限(これ未満は同じ色の揺れ)
+PURE_FILL_COVER = 0.93
 
 
-def _prefer_pure_fill(scored, modes, max_de=12.0):
+PIECE_RING_OWN = 0.3
+PIECE_RING_WIDTH = 3
+
+
+def _bordered_pieces(cc, fill, own):
+    out = np.zeros(fill.shape, bool)
+    pad = PIECE_RING_WIDTH
+    for c, sl in enumerate(ndi.find_objects(cc), start=1):
+        win = tuple(slice(max(0, s.start - pad), s.stop + pad) for s in sl)
+        piece = cc[win] == c
+        ring = ndi.binary_dilation(piece, iterations=pad) & ~fill[win]
+        if ring.any() and own[win][ring].mean() >= PIECE_RING_OWN:
+            out[win] |= piece
+    return out
+
+
+def _piece_cover(fill, fill_k, own=None):
+    cc, _ = ndi.label(fill)
+    ids = np.unique(cc[fill & fill_k])
+    covered = np.isin(cc, ids[ids > 0])
+    if own is not None:
+        bordered = _bordered_pieces(cc, fill, own)
+        if bordered.any():
+            fill, covered = bordered, covered & bordered
+    return float(covered.sum()) / max(int(fill.sum()), 1)
+
+
+def _prefer_pure_fill(scored, modes, max_de=12.0, lbl=None):
     """1位の塗りの色が「内側にある別の候補の色」と「1番内側の縁の色」の混色なら、内側の候補を1位にする。
     1位の色が候補の色より縁から遠い側か、ほぼ同じ所にある(混ぜても作れない)時は入れ替えない。
 
@@ -436,12 +464,13 @@ def _prefer_pure_fill(scored, modes, max_de=12.0):
     if not rings:
         return scored
     ring_rgb = modes[rings[0][0]].rgb
+    own = np.isin(lbl, np.nonzero(_STATE.similar[rings[0][0]])[0]) if lbl is not None and _STATE.similar is not None else None
     for j, cand in enumerate(scored[1:], start=1):
         k, fill_k = cand[1], cand[2]
         if k == i or (group and k in group) or fill_k.sum() < 20 or len(cand[5]) < len(runs):  # 同じ種の別の形・グラデの塗りの中の色の山は比べない
             continue
         inside = float((dist[fill_k] <= 2).mean())  # 候補の画素が1位の塗りの範囲に収まっているか
-        if (inside > 0.8 and _mix_share(modes[i].rgb, modes[k].rgb, ring_rgb) >= PURE_FILL_MIN_SHARE
+        if (inside > 0.8 and _piece_cover(fill, fill_k, own) >= PURE_FILL_COVER and _mix_share(modes[i].rgb, modes[k].rgb, ring_rgb) >= PURE_FILL_MIN_SHARE
                 and _mix_distance(modes[i].rgb, modes[k].rgb, ring_rgb) < max_de):
             return [cand] + scored[:j] + scored[j + 1:]
     return scored
@@ -580,7 +609,11 @@ def _fill_gaps(runs, rgb, lab, dist, modes, fill_i, bg_start, bg_rgb, min_gap=1,
     return runs
 
 
-def _sharp_runs(runs, dist, grad, min_grad=6.0):
+SHARP_STEP_SHARE = 0.35
+SHARP_STEP_FLOOR = 3.0
+
+
+def _sharp_runs(runs, dist, grad, min_grad=6.0, modes=None, outside=None):
     """縁の外周は色が急に変わる。外周がぼけている区間(背景の陰影)とそれより外を捨てる。
 
     外周の位置は次の区間の始まりまでの移行帯のどこかにあるので、帯を 1px ごとに見て最も鋭い所で判定する。
@@ -595,7 +628,10 @@ def _sharp_runs(runs, dist, grad, min_grad=6.0):
             band = (dist > b) & (dist <= b + 1)
             if band.any():
                 best = max(best, float(np.median(grad[band])))
-        if best >= min_grad:
+        need = min_grad
+        if modes is not None and outside is not None and j + 1 == len(runs):
+            need = min(min_grad, max(SHARP_STEP_FLOOR, SHARP_STEP_SHARE * float(np.linalg.norm(modes[r[0]].lab - modes[outside].lab))))
+        if best >= need:
             out.append(r)
         else:
             break
@@ -814,7 +850,10 @@ def _drop_background_run(runs, dist, lbl, edge, max_dist, fill_i=None):
         k, s, e = runs[-1][:3]
         last = (dist > s) & (dist <= e) & (lbl == k)
         if e >= max_dist - 1:
-            return runs[:-1], None
+            kept = _drop_wide_background(runs, max_dist)
+            if len(kept) < len(runs) - 1 and _ends_at_band(kept[-1], dist, lbl):
+                return kept, list(kept[-1][:3]) + ["band"]
+            return kept, None
         if (last & edge).any():
             kept = _stops_at_band(runs, dist, lbl, edge, max_dist, fill_i)
             if kept:  # 帯の中と外の割合で残した区間は、印("band")を付けて返す
@@ -823,6 +862,50 @@ def _drop_background_run(runs, dist, lbl, edge, max_dist, fill_i=None):
     return runs, None
 
 
+WIDE_BAND_SHARE = 0.6
+WIDE_TAIL_SHARE = 0.2
+
+
+def _ends_at_band(run, dist, lbl):
+    k, s, e = run[:3]
+    band = (dist > max(s, 1)) & (dist <= e) & (lbl >= 0)
+    tail = (dist > e) & (dist <= e + 4) & (lbl >= 0)
+    return (float((band & (lbl == k)).sum()) >= WIDE_BAND_SHARE * max(int(band.sum()), 1)
+            and float((tail & (lbl == k)).sum()) <= WIDE_TAIL_SHARE * max(int(tail.sum()), 1))
+
+
+def _dropped_wide_end(before, kept):
+    return float(before[-2][2]) if len(before) > len(kept) + 1 else None
+
+
+def _drop_wide_background(runs, max_dist):
+    whole = runs[:-1]
+    kept = _drop_similar_wide(runs, max_dist)
+    if not any(r[2] - r[1] >= 2 for r in kept):
+        return whole
+    return _drop_thin_outer_ring(kept, runs[len(kept):]) if len(kept) < len(whole) else kept
+
+
+def _drop_thin_outer_ring(kept, dropped):
+    last = kept[-1]
+    if len(kept) < 2 or last[2] - last[1] > THIN_OUTER_RING or _STATE.similar is None:
+        return kept
+    return kept[:-1] if any(_STATE.similar[last[0]][d[0]] for d in dropped) else kept
+
+
+def _drop_similar_wide(runs, max_dist):
+    dropped = {runs[-1][0]}
+    runs = runs[:-1]
+    while len(runs) > 1 and _STATE.similar is not None:
+        k = runs[-1][0]
+        if not (runs[-1][2] >= max_dist // 2 and any(_STATE.similar[k][d] for d in dropped)) and k not in dropped:
+            break
+        dropped.add(k)
+        runs = runs[:-1]
+    return runs
+
+
+THIN_OUTER_RING = 2
 RIM_SCAN_DIST = 30
 RIM_MIN_PERSIST = 0.3
 RIM_GAP = 4
@@ -1256,6 +1339,9 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
             # 背景の区間を先に捨ててから似た色をまとめる(逆だと縁の外の似た色の背景が縁に吸われ、縁ごと捨てられる)
             before = runs
             runs, edge_kept = _drop_background_run(runs, dist, lbl, edge, max_dist, i)
+            outside_k = before[len(runs)][0] if len(before) > len(runs) + 1 else None
+            beyond = before[len(runs):]
+            wide_end = _dropped_wide_end(before, runs)
             if _DEBUG:
                 print("  runs before drop", before, "after", runs, "members", members if gradient else "-")
             # 端に接したのに縁として残した区間の色は、cand(端につながる成分を除いた物)に入っていない。
@@ -1273,11 +1359,11 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
             while runs and runs[-1][2] - runs[-1][1] < 2:  # 1px の区間は外に縁が続くときだけ意味がある
                 runs = runs[:-1]
             wide = {}
-            runs = _merge_runs(runs, modes, i, dist=dist, lbl=lbl, flat=flat, grad=grad, wide=wide)
+            runs = _merge_runs(runs, modes, i, dist=dist, lbl=lbl, flat=flat, grad=grad, wide=wide, beyond=beyond)
             runs = _drop_mixtures(runs, modes, i, outside_rgb=bg_rgb)
             runs = _fill_gaps(runs, rgb, lab, dist, modes, i, bg_start, bg_rgb)
             whole = len(runs)
-            sharp = _sharp_runs(runs, dist, grad)
+            sharp = _sharp_runs(runs, dist, grad, modes=modes, outside=outside_k)
             # 一番外の層が帯の外まで広がる色なら背景(背景の一部が縁の外側に偶然ひと回り並んだもの)
             by_band = edge_kept is not None and edge_kept[-1] == "band"
             enclosed = ndi.binary_fill_holes(fill) & ~fill
@@ -1296,7 +1382,7 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
 
             ranked = kept(sharp)
             cut = _cut_faded_runs(sharp, lab, fill, modes, max_dist, wide)
-            soft = float(runs[-1][2]) if len(cut) < len(runs) else None
+            soft = wide_end if wide_end is not None else float(runs[-1][2]) if len(cut) < len(runs) else None
             runs = kept(cut)
             ring_px = sum(profile[b][2] * explained(r, ranked[-1]) for r in ranked for b in range(r[1], r[2]))
             shifted = _shifted_read(lab, fill, lbl, modes, grad, max_dist, assign_de) if len(runs) < whole else None
@@ -1322,7 +1408,7 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
         raise ValueError(msg("no_fill"))
     scored = [t + (shifted_at.get(n), pre_at[n], ranked_at[n], soft_at[n]) for n, t in enumerate(scored)]
     scored.sort(key=lambda t: t[0], reverse=True)
-    scored = _prefer_pure_fill(scored, modes)
+    scored = _prefer_pure_fill(scored, modes, lbl=lbl)
     scored = _prefer_unsplit_fill(scored, modes)
     scored = _prefer_enclosed_fill(scored)
     scored = _prefer_holed_fill(scored)

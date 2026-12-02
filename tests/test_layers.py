@@ -1137,3 +1137,156 @@ def test_fill_split_into_two_shades_by_compression_gives_way_to_the_one_color_be
     assert order[0][1] == 0, "前提: 縁が白で、候補の色が塗りと縁の間に無い時は並びを変えない"
     order = layers_module._prefer_unsplit_fill([entry(0, core, [[1, 0, 2]]), entry(2, whole, [], group=[0, 1, 2])], modes)
     assert order[0][1] == 0, "前提: グラデをまとめた塗りは、塗りと縁を合わせた物になりうるので比べない"
+
+
+def test_pure_fill_that_covers_only_part_of_the_fill_does_not_take_its_place() -> None:
+    from scipy import ndimage as ndi
+
+    from telopscope import layers as layers_module
+
+    colors = [(243, 213, 117), (218, 178, 88), (59, 35, 8)]
+    modes = [layers_module.Mode(lab=to_lab(np.asarray(c, np.uint8).reshape(1, 1, 3))[0, 0], rgb=np.asarray(c, np.float32), count=100)
+             for c in colors]
+    whole = np.zeros((40, 200), bool)
+    whole[5:35, 5:45] = whole[5:35, 55:95] = whole[5:35, 105:145] = whole[5:35, 155:195] = True
+    part = whole.copy()
+    part[:, :50] = False
+    dist = ndi.distance_transform_edt(~whole)
+
+    def entry(i, fill):
+        return ((1.0, 1.0), i, fill, dist, None, [[2, 0, 6]], None, [], None, fill, [])
+
+    order = layers_module._prefer_pure_fill([entry(1, whole), entry(0, part)], modes)
+    assert order[0][1] == 1, "金のグラデの中間色を明るい金と縁の混ざりとみなし、字を 1 つ欠いた明るい金の候補に譲った"
+    order = layers_module._prefer_pure_fill([entry(1, whole), entry(0, whole.copy())], modes)
+    assert order[0][1] == 0, "前提: 塗りの全体を覆う内側の候補には今までどおり譲る"
+
+
+def test_pure_fill_cover_counts_only_pieces_inside_the_innermost_border() -> None:
+    from telopscope import layers as layers_module
+
+    fill = np.zeros((40, 60), bool)
+    fill[10:30, 5:25] = True
+    fill[12:20, 45:53] = True
+    own = np.zeros_like(fill)
+    own[7:33, 2:28] = True
+    own &= ~fill
+    fill_k = np.zeros_like(fill)
+    fill_k[15:25, 10:20] = True
+    assert layers_module._piece_cover(fill, fill_k) < layers_module.PURE_FILL_COVER, "前提: 縁を見ない時は縁の外の背景のかけらも塗りの面積に数える"
+    assert layers_module._piece_cover(fill, fill_k, own) == 1.0, "縁に囲まれていない背景のかけらまで覆いに数え、本当の黒い塗りへ入れ替えなかった(JPEG の画像)"
+
+
+def test_wide_background_run_just_inside_the_dropped_background_is_dropped_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    from telopscope import layers as layers_module
+
+    similar = np.eye(4, dtype=bool)
+    similar[2, 3] = similar[3, 2] = True
+    monkeypatch.setattr(layers_module._STATE, "similar", similar)
+    dist = np.zeros((10, 10))
+    lbl = np.zeros((10, 10), np.int32)
+    edge = np.zeros((10, 10), bool)
+    runs, _ = layers_module._drop_background_run([[1, 2, 8], [2, 16, 58], [3, 58, 60]], dist, lbl, edge, 60)
+    assert runs == [[1, 2, 8]], "縁の外の木目 42px を縁に残した(縁が背景全体に広がった)"
+    runs, _ = layers_module._drop_background_run([[1, 2, 8], [2, 16, 26], [3, 26, 60]], dist, lbl, edge, 60)
+    assert runs == [[1, 2, 8], [2, 16, 26]], "前提: 測る範囲の半分に届かない区間は今までどおり残す"
+
+
+def test_thin_outer_ring_of_the_dropped_background_color_is_dropped_with_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    from telopscope import layers as layers_module
+
+    similar = np.eye(5, dtype=bool)
+    for a, b in ((0, 2), (0, 4), (2, 4)):
+        similar[a, b] = similar[b, a] = True
+    monkeypatch.setattr(layers_module._STATE, "similar", similar)
+    dist = np.zeros((10, 10))
+    lbl = np.zeros((10, 10), np.int32)
+    edge = np.zeros((10, 10), bool)
+    tail = [[4, 20, 25], [2, 25, 54], [4, 54, 60]]
+    runs, _ = layers_module._drop_background_run([[3, 1, 7], [1, 9, 15], [0, 18, 20]] + tail, dist, lbl, edge, 60)
+    assert runs == [[3, 1, 7], [1, 9, 15]], "縁の外の背景と同じ色の 2px の輪を縁に残し、文字の枠を広げた(JPEG の画像)"
+    runs, _ = layers_module._drop_background_run([[3, 1, 7], [1, 9, 15], [0, 16, 20]] + tail, dist, lbl, edge, 60)
+    assert runs == [[3, 1, 7], [1, 9, 15], [0, 16, 20]], "前提: 太さのある外の縁は今までどおり残す"
+
+
+def test_border_edge_against_a_close_color_is_sharp_enough_for_its_small_step() -> None:
+    from telopscope import layers as layers_module
+
+    yy, xx = np.mgrid[0:40, 0:40]
+    dist = np.maximum(np.abs(yy - 20), np.abs(xx - 20)).astype(np.float32)
+    grad = np.where((dist > 5) & (dist <= 7), 5.0, 1.0).astype(np.float32)
+    lab = lambda l: np.asarray([l, 10.0, 20.0], np.float32)
+    modes = [layers_module.Mode(lab=lab(l), rgb=np.zeros(3, np.float32), count=0) for l in (80.0, 20.0, 32.0, 70.0, 21.5)]
+    runs = [[1, 1, 6]]
+    assert layers_module._sharp_runs(runs, dist, grad) == [], "前提: 色差を見ない時は鋭さ 5 の外周を捨てる"
+    assert layers_module._sharp_runs(runs, dist, grad, modes=modes, outside=2) == runs, "外の色との差が小さい縁(焦げ茶の縁と木目)を鋭くないとして捨てた"
+    assert layers_module._sharp_runs(runs, dist, grad, modes=modes, outside=3) == [], "外の色との差が大きいのにぼけた外周まで残した"
+    grad = np.where((dist > 5) & (dist <= 7), 1.3, 1.0).astype(np.float32)
+    assert layers_module._sharp_runs(runs, dist, grad, modes=modes, outside=4) == [], "外とほぼ同じ色の区間(暗い背景)を、色差がほぼ 0 なので鋭さもほぼ 0 でよいとして残した"
+
+
+def test_background_colors_that_alternate_inside_the_dropped_background_are_dropped_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    from telopscope import layers as layers_module
+
+    similar = np.eye(6, dtype=bool)
+    similar[0, 2] = similar[2, 0] = True
+    monkeypatch.setattr(layers_module._STATE, "similar", similar)
+    dist = np.zeros((10, 10))
+    lbl = np.zeros((10, 10), np.int32)
+    edge = np.zeros((10, 10), bool)
+    runs, _ = layers_module._drop_background_run([[5, 1, 6], [2, 6, 21], [0, 21, 30], [2, 30, 40], [0, 40, 60]], dist, lbl, edge, 60)
+    assert runs == [[5, 1, 6]], "背景の木目の縞(背景と交互に出る色)の細い区間を縁に残した(縁が木目に吸われた)"
+    runs, _ = layers_module._drop_background_run([[5, 1, 6], [0, 40, 60]], dist, lbl, edge, 60)
+    assert runs == [[5, 1, 6]], "前提: 背景の外の一番内側の縁は残す"
+
+
+def test_wide_run_right_outside_the_fill_is_kept_when_no_border_would_remain(monkeypatch: pytest.MonkeyPatch) -> None:
+    from telopscope import layers as layers_module
+
+    similar = np.eye(4, dtype=bool)
+    similar[0, 1] = similar[1, 0] = True
+    monkeypatch.setattr(layers_module._STATE, "similar", similar)
+    dist = np.zeros((10, 10))
+    lbl = np.zeros((10, 10), np.int32)
+    edge = np.zeros((10, 10), bool)
+    runs, _ = layers_module._drop_background_run([[3, 1, 2], [0, 2, 33], [1, 33, 60]], dist, lbl, edge, 60)
+    assert runs == [[3, 1, 2], [0, 2, 33]], "縁を含む広い区間まで背景として捨て、1px の中間色しか残さなかった(縁が消えた)"
+
+
+def test_border_left_after_dropping_a_wide_background_is_kept_when_its_color_ends_at_the_band(monkeypatch: pytest.MonkeyPatch) -> None:
+    from telopscope import layers as layers_module
+
+    similar = np.eye(4, dtype=bool)
+    similar[0, 1] = similar[1, 0] = True
+    monkeypatch.setattr(layers_module._STATE, "similar", similar)
+    yy, xx = np.mgrid[0:140, 0:140]
+    dist = np.maximum(np.abs(yy - 70) - 5, np.abs(xx - 70) - 5).clip(0).astype(np.float32)
+    lbl = np.where(dist <= 0, 3, np.where(dist <= 8, 2, np.where(dist <= 54, 1, 0))).astype(np.int32)
+    edge = np.zeros(lbl.shape, bool)
+    runs, kept = layers_module._drop_background_run([[2, 2, 8], [1, 8, 54], [0, 54, 60]], dist, lbl, edge, 60)
+    assert runs == [[2, 2, 8]]
+    assert kept == [2, 2, 8, "band"], "背景を捨てた後に残った縁を、帯で色が終わる縁と印を付けなかった(背景に同じ色が混ざり縁が捨てられた)"
+    lbl[(dist > 8) & (dist <= 12)] = 2
+    _, kept = layers_module._drop_background_run([[2, 2, 8], [1, 8, 54], [0, 54, 60]], dist, lbl, edge, 60)
+    assert kept is None, "帯のすぐ外まで同じ色が続くのに、帯で終わる縁と印を付けた"
+
+
+def test_short_mixture_run_is_merged_into_the_border_when_its_color_recurs_in_the_dropped_background() -> None:
+    from telopscope import layers as layers_module
+
+    rgb = [(241, 203, 92), (71, 37, 13), (48, 19, 4)]
+    modes = [layers_module.Mode(lab=layers_module.to_lab(np.asarray([[c]], np.uint8))[0, 0], rgb=np.asarray(c, np.float32), count=0) for c in rgb]
+    dist = np.zeros((10, 10), np.float32)
+    grad = np.zeros((10, 10), np.float32)
+    runs = [[1, 1, 2], [2, 2, 8]]
+    assert layers_module._merge_runs(runs, modes, 0, grad=grad)[0][0] == 1, "前提: 外の区間を見ない時は 1px の中間色を代表にする"
+    merged = layers_module._merge_runs(runs, modes, 0, grad=grad, beyond=[[1, 8, 54], [0, 54, 60]])
+    assert merged[0][0] == 2, "捨てた背景に同じ色が出る 1px の中間色を縁の代表にした(縁が説明率 0.34 で捨てられた)"
+
+
+def test_soft_reach_after_dropping_wide_background_runs_reaches_as_far_as_they_did() -> None:
+    from telopscope import layers as layers_module
+
+    before = [[3, 1, 6], [1, 8, 16], [0, 18, 20], [2, 20, 57], [4, 57, 58], [2, 58, 59]]
+    assert layers_module._dropped_wide_end(before, before[:3]) == 58.0, "背景に似た広い区間を捨てた後、ぼけの届く範囲を残した縁の端(20px)に縮め、影を探せなくした"
+    assert layers_module._dropped_wide_end(before, before[:-1]) is None, "前提: 端の背景だけを捨てた時は今までどおり"
