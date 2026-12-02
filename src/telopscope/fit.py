@@ -900,7 +900,7 @@ class _Progress:
         self.count += 1
         if self.count % 10 == 0:
             low, high, expected, detail = self.phase
-            self.report(low + (high - low) * (1 - float(np.exp(-self.count / expected))), detail)
+            self.report(low + (high - low) * (1 - float(np.exp(-self.count / expected))), msg(detail))
 
 
 def _shadow_reach(widths, max_shadow: float, spread_limit: float, blur_limit: float) -> int:

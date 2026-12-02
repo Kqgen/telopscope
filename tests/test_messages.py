@@ -30,3 +30,17 @@ def test_cli_writes_utf8_even_when_the_console_encoding_is_cp932() -> None:
                           env=env, capture_output=True, check=False)
     assert done.returncode == 2
     assert "x0,y0,x1,y1 の 4 つの数" in done.stderr.decode("utf-8")
+
+
+def test_fit_progress_reports_text_not_message_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    from telopscope.fit import _STAGES, _Progress
+
+    monkeypatch.delenv("TELOPSCOPE_LANG", raising=False)
+    sent = []
+    stages = _Progress(lambda fraction, detail: sent.append(detail))
+    for name in _STAGES:
+        stages.enter(name)
+        for _ in range(10):
+            stages.tick()
+    assert len(sent) == 2 * len(_STAGES)
+    assert not set(sent) & set(messages._MESSAGES), sent
