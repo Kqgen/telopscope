@@ -1290,3 +1290,103 @@ def test_soft_reach_after_dropping_wide_background_runs_reaches_as_far_as_they_d
     before = [[3, 1, 6], [1, 8, 16], [0, 18, 20], [2, 20, 57], [4, 57, 58], [2, 58, 59]]
     assert layers_module._dropped_wide_end(before, before[:3]) == 58.0, "背景に似た広い区間を捨てた後、ぼけの届く範囲を残した縁の端(20px)に縮め、影を探せなくした"
     assert layers_module._dropped_wide_end(before, before[:-1]) is None, "前提: 端の背景だけを捨てた時は今までどおり"
+
+
+def _glass_gloss_text() -> tuple[np.ndarray, np.ndarray, int, int]:
+    import cv2
+
+    width, height = 760, 260
+    font = ImageFont.truetype(str(FONTS / "ZenKakuGothicNew-Black.ttf"), 140)
+    glyph_mask = Image.new("L", (width, height), 0)
+    ImageDraw.Draw(glyph_mask).text((30, 40), "ぷるぷる", font=font, fill=255)
+    glyph = np.asarray(glyph_mask) > 127
+    rows = np.nonzero(glyph.any(axis=1))[0]
+    top, bottom = int(rows[0]), int(rows[-1]) + 1
+    t = np.clip((np.arange(height) - top) / (bottom - top), 0, 1)[:, None]
+    column = (1 - t) * np.array([0x1E, 0x78, 0xE6]) + t * np.array([0x0B, 0x3F, 0xA8])
+    column = np.where(t < 0.48, 0.45 * column + 0.55 * 255, column)
+    image = Image.new("RGBA", (width, height), "#46240C")
+    border = Image.new("L", (width, height), 0)
+    ImageDraw.Draw(border).text((30, 40), "ぷるぷる", font=font, fill=255, stroke_width=9, stroke_fill=255)
+    layer = Image.new("RGBA", (width, height), "#FEFEFE")
+    layer.putalpha(border)
+    image.alpha_composite(layer)
+    paint = np.dstack([np.broadcast_to(column[:, None, :], (height, width, 3)).astype(np.uint8), (glyph * 255).astype(np.uint8)])
+    image.alpha_composite(Image.fromarray(paint, "RGBA"))
+    rgb = np.asarray(image.convert("RGB"))
+    return np.ascontiguousarray(cv2.GaussianBlur(rgb, (0, 0), 0.8)), glyph, top, bottom
+
+
+def test_glass_gloss_on_the_upper_half_of_the_fill_is_part_of_the_fill() -> None:
+    from scipy import ndimage as ndi
+
+    rgb, glyph, top, bottom = _glass_gloss_text()
+    best = decompose_candidates(rgb, top=1)[0]
+    fill = best.labels == len(best.modes) - 1
+    core = ndi.binary_erosion(glyph, iterations=2)
+    upper = core.copy()
+    upper[int(top + 0.4 * (bottom - top)):] = False
+    assert len(best.modes) == 2, "白い縁 1 層の字"
+    assert (fill & upper).sum() >= 0.95 * upper.sum(), "上半分のつやを縁の内の別の色として塗りから外し、字の下半分だけで書体と大きさを測った"
+
+
+def test_fill_alpha_on_the_rim_of_a_gloss_reads_the_nearby_fill_color() -> None:
+    from telopscope.fit import fill_alpha
+
+    rgb, glyph, top, bottom = _glass_gloss_text()
+    best = decompose_candidates(rgb, top=1)[0]
+    cut = int(top + 0.4 * (bottom - top))
+    fill = best.labels == len(best.modes) - 1
+    assert (fill[:cut] & glyph[:cut]).sum() >= 0.8 * glyph[:cut].sum(), "前提: つやは塗り"
+    alpha = fill_alpha(rgb, best)
+    assert abs(alpha[:cut].sum() / glyph[:cut].sum() - 1) <= 0.03, "つやの輪郭の色を、塗りの代表(下の濃い青)と白い縁の中間色とみなし、字の上が細く透けた"
+
+
+def test_inner_step_of_an_outer_run_is_not_its_sharp_outer_edge() -> None:
+    from telopscope import layers as layers_module
+
+    yy, xx = np.mgrid[0:80, 0:80]
+    dist = np.maximum(np.abs(yy - 40), np.abs(xx - 40)).astype(np.float32)
+    grad = np.where((dist > 7) & (dist <= 11), 30.0, 1.0).astype(np.float32)
+    runs = [[1, 0, 8], [0, 9, 26, 10]]
+    assert layers_module._sharp_runs(runs, dist, grad) == [[1, 0, 8]], "白い縁の外周(鋭い)を、外の背景の区間にまとめた 1px の中間色の境目として背景の外周と数え、背景を縁にした"
+    first = [[0, 0, 17, 1]]
+    assert layers_module._sharp_runs(first, dist, np.where(dist <= 2, 30.0, 1.0).astype(np.float32)) == first, "前提: 一番内の区間は塗りとの境目の鋭さも数える"
+    soft = np.where((dist > 24) & (dist <= 28), 3.0, grad).astype(np.float32)
+    assert layers_module._sharp_runs(runs, dist, soft) == runs, "外周のぼけた細い暗い縁(外の背景より境目が立つ)まで、内側の境目を数えずに捨てた(JPEG の画像)"
+
+
+def test_gloss_pieces_enclosed_by_the_border_join_the_fill_unless_the_fill_lies_beyond_the_border(monkeypatch: pytest.MonkeyPatch) -> None:
+    from telopscope import layers as layers_module
+
+    lbl = np.zeros((120, 200), np.int32)
+    lbl[20:100, 20:90] = 1
+    lbl[29:91, 29:81] = 2
+    lbl[29:50, 29:81] = 3
+    lbl[50:52, 29:81] = -1
+    lbl[60:80, 45:65] = 1
+    lbl[66:74, 51:59] = 3
+    lbl[30:60, 120:160] = 1
+    lbl[39:51, 129:151] = 3
+    fill = lbl == 2
+    cand = lbl > 0
+    monkeypatch.setattr(layers_module._STATE, "similar", np.eye(4, dtype=bool))
+    members, region = layers_module._gloss_group(2, fill, lbl, cand)
+    assert 3 in members and region[29:50, 29:81].all() and region[50:52, 29:81].all(), "前提: 塗りと縁に挟まれたつやと、間の色の付かない帯は塗り"
+    assert region[39:51, 129:151].all(), "縁だけに囲まれた離れたつや(ぷの半濁点)を塗りから外した"
+    assert not region[66:74, 51:59].any(), "縁の向こうが塗りの、字の穴の背景をつやとして塗りにした"
+
+
+def test_lost_rim_without_width_is_not_restored(monkeypatch: pytest.MonkeyPatch) -> None:
+    from telopscope import layers as layers_module
+
+    got = {"width": 0.0, "share": 0.62, "persist": 0.62, "excess": None, "bare": [(0, 11.0)]}
+    monkeypatch.setattr(layers_module.rim, "sector_ends", lambda *a, **k: None)
+    monkeypatch.setattr(layers_module.rim, "ring_split", lambda *a, **k: dict(got))
+    monkeypatch.setattr(layers_module.rim, "end_sharpness", lambda *a, **k: 24.7)
+    monkeypatch.setattr(layers_module, "_fades_out", lambda *a, **k: False)
+    modes = [layers_module.Mode(lab=np.zeros(3, np.float32), rgb=np.zeros(3, np.float32), count=0)]
+    assert layers_module._rim_run([0, 11, 18], None, None, modes, None, 60, outer=True) == (None, None), "幅 0 の背景の色を 1px の縁として戻した(茶色の外の層)"
+    assert layers_module._rim_run([0, 11, 18], None, None, modes, None, 60)[0] == [0, 11, 12], "残った縁の無い所の幅 0 の縁(JPEG の画像の赤い縁)まで戻さなかった"
+    got["width"] = 2.0
+    assert layers_module._rim_run([0, 11, 18], None, None, modes, None, 60, outer=True)[0] == [0, 11, 13], "前提: 幅のある細い縁は戻す"

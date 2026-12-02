@@ -613,6 +613,19 @@ SHARP_STEP_SHARE = 0.35
 SHARP_STEP_FLOOR = 3.0
 
 
+SHARP_BEYOND = 6
+SHARP_FLAT_EDGE = 1.4
+
+
+def _band_grads(dist, grad, bins):
+    out = []
+    for b in bins:
+        band = (dist > b) & (dist <= b + 1)
+        if band.any():
+            out.append(float(np.median(grad[band])))
+    return out
+
+
 def _sharp_runs(runs, dist, grad, min_grad=6.0, modes=None, outside=None):
     """縁の外周は色が急に変わる。外周がぼけている区間(背景の陰影)とそれより外を捨てる。
 
@@ -621,13 +634,12 @@ def _sharp_runs(runs, dist, grad, min_grad=6.0, modes=None, outside=None):
     out = []
     for j, r in enumerate(runs):
         lo = r[2] - 1
-        hi = runs[j + 1][1] + 1 if j + 1 < len(runs) else r[2] + 3
-        best = 0.0
-        bins = list(range(lo, max(hi, lo + 2))) + [b for e in r[3:] for b in (e - 1, e, e + 1)]
-        for b in bins:
-            band = (dist > b) & (dist <= b + 1)
-            if band.any():
-                best = max(best, float(np.median(grad[band])))
+        hi = max(runs[j + 1][1] + 1 if j + 1 < len(runs) else r[2] + 3, lo + 2)
+        best = max(_band_grads(dist, grad, range(lo, hi)), default=0.0)
+        beyond = _band_grads(dist, grad, range(hi, hi + SHARP_BEYOND))
+        flat = j > 0 and beyond and best <= SHARP_FLAT_EDGE * float(np.median(beyond))
+        bins = [b for n, e in enumerate(r[3:]) if not (flat and e == r[1] + n + 1) for b in (e - 1, e, e + 1)]
+        best = max([best] + _band_grads(dist, grad, bins))
         need = min_grad
         if modes is not None and outside is not None and j + 1 == len(runs):
             need = min(min_grad, max(SHARP_STEP_FLOOR, SHARP_STEP_SHARE * float(np.linalg.norm(modes[r[0]].lab - modes[outside].lab))))
@@ -911,6 +923,7 @@ RIM_MIN_PERSIST = 0.3
 RIM_GAP = 4
 RIM_MIN_SHARP = 4.5
 RIM_MIN_SHARE = 0.6
+RIM_MIN_WIDTH = 0.5
 EDGE_MAX_SPREAD = 3.0
 
 
@@ -928,10 +941,10 @@ def _cut_faded_runs(runs, lab, fill, modes, max_dist, wide=None):
     return runs
 
 
-def _rim_run(run, lab, fill, modes, grad, max_dist):
+def _rim_run(run, lab, fill, modes, grad, max_dist, outer=False):
     k, s, e = run[:3]
     got = rim.ring_split(rim.sector_ends(lab, fill, modes[k].lab, s, min(max_dist, RIM_SCAN_DIST)), s)
-    if got is None or got["share"] < RIM_MIN_SHARE or got["persist"] < RIM_MIN_PERSIST:
+    if got is None or got["share"] < RIM_MIN_SHARE or got["persist"] < RIM_MIN_PERSIST or (outer and got["width"] < RIM_MIN_WIDTH):
         return None, None
     sharp = rim.end_sharpness(grad, fill, got["bare"])
     if _DEBUG:
@@ -950,7 +963,7 @@ def _lost_rim(before, runs, lab, fill, modes, grad, max_dist):
     for lost in before[len(runs):]:
         if lost[1] > reach:
             break
-        rim_run, excess = _rim_run(lost, lab, fill, modes, grad, max_dist)
+        rim_run, excess = _rim_run(lost, lab, fill, modes, grad, max_dist, outer=bool(runs))
         if rim_run is not None and (not runs or rim_run[2] > runs[-1][2]):
             return rim_run, excess
         if lost[2] - lost[1] >= 2:
@@ -1081,6 +1094,65 @@ def _smooth_links(modes, lbl, flat, cand):
             if near >= GRADIENT_TOUCH * np.sqrt(min(counts[a], counts[b])):
                 links[a, b] = links[b, a] = True
     return links
+
+
+GLOSS_TOUCH_FILL = 0.15
+GLOSS_TOUCH_BORDER = 0.3
+GLOSS_ENCLOSED = 0.85
+GLOSS_MIN_SHARE = 0.1
+GLOSS_BAND = 4
+GLOSS_BEYOND = 16
+GLOSS_BEYOND_FILL = 0.3
+
+
+def _gloss_pieces(j, fill, lbl, cand, border):
+    cc, _ = ndi.label(cand & (lbl == j))
+    for c, sl in enumerate(ndi.find_objects(cc), start=1):
+        win = tuple(slice(max(0, s.start - GLOSS_BAND), s.stop + GLOSS_BAND) for s in sl)
+        piece = cc[win] == c
+        band = ndi.binary_dilation(piece, iterations=GLOSS_BAND) & ~piece & (lbl[win] >= 0)
+        total = max(int(band.sum()), 1)
+        yield win, piece, float((band & fill[win]).sum()) / total, float((band & border[win]).sum()) / total
+
+
+def _apart_from_fill(piece, fill, lbl, win):
+    pad = GLOSS_BEYOND
+    big = tuple(slice(max(0, s.start - pad), s.stop + pad) for s in win)
+    local = np.zeros(fill[big].shape, bool)
+    local[win[0].start - big[0].start:win[0].start - big[0].start + piece.shape[0],
+          win[1].start - big[1].start:win[1].start - big[1].start + piece.shape[1]] = piece
+    beyond = ndi.binary_dilation(local, iterations=pad) & ~ndi.binary_dilation(local, iterations=GLOSS_BAND) & (lbl[big] >= 0)
+    return float((beyond & fill[big]).sum()) <= GLOSS_BEYOND_FILL * max(int(beyond.sum()), 1)
+
+
+def _gloss_group(i, fill, lbl, cand):
+    similar = _STATE.similar
+    ring = ndi.binary_dilation(fill, iterations=3) & ~fill & (lbl >= 0) & ~np.isin(lbl, np.nonzero(similar[i])[0])
+    if not ring.any():
+        return None
+    k = int(np.bincount(lbl[ring]).argmax())
+    border = np.isin(lbl, np.nonzero(similar[k])[0])
+    members = set(np.nonzero(similar[i])[0].tolist())
+    region = fill.copy()
+    found = []
+    for j in range(similar.shape[0]):
+        if similar[i][j] or similar[k][j]:
+            continue
+        pieces = list(_gloss_pieces(j, fill, lbl, cand, border))
+        if not any(f >= GLOSS_TOUCH_FILL and b >= GLOSS_TOUCH_BORDER and f + b >= GLOSS_ENCLOSED for _, _, f, b in pieces):
+            continue
+        members |= set(np.nonzero(similar[j])[0].tolist())
+        found.append(pieces)
+    for pieces in found:
+        for win, piece, on_fill, on_border in pieces:
+            if on_fill >= GLOSS_TOUCH_FILL and on_border >= GLOSS_TOUCH_BORDER and on_fill + on_border >= GLOSS_ENCLOSED:
+                near = ndi.binary_dilation(piece, iterations=GLOSS_BAND) & ndi.binary_dilation(fill[win], iterations=GLOSS_BAND)
+                region[win] |= piece | (near & (lbl[win] < 0))
+            elif on_fill + on_border >= GLOSS_ENCLOSED and _apart_from_fill(piece, fill, lbl, win):
+                region[win] |= piece
+    if region.sum() - fill.sum() < GLOSS_MIN_SHARE * fill.sum():
+        return None
+    return sorted(members), region
 
 
 def _gradient_group(i, fill, links, lbl, cand, flat):
@@ -1316,6 +1388,9 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
         ids = np.unique(cc[seed])
         plain_fill = _clean(np.isin(cc, ids[ids > 0]))  # 割れた同色のうち、種の色とつながる部分だけ
         group, group_fill = _gradient_group(i, plain_fill, links, lbl, cand, flat)
+        gloss = _gloss_group(i, plain_fill, lbl, cand) if len(group) <= len(plain) else None
+        if gloss is not None:
+            group, group_fill = gloss
         # 似た色だけの塗り(今までの形)と、グラデの色の山をまとめた塗りの 2 通りを候補にする。グラデの方は縁が残る時だけ
         # (縁の無い字では、背景のなめらかな色の移りをたどって背景を塗りにしてしまう)
         plain_kept = None

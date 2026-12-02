@@ -16,7 +16,7 @@ from .messages import text as msg
 from .colorfit import deepest_core
 from .effects import (BEYOND, CORE, MIN_GAIN, ONE_SIDED, SECTOR_MIN_PIXELS, SECTORS, choose_effect, common_shift, core_reach, ring_asymmetry,
                       sector_contrast, sector_index)
-from .layers import LayerDecomposition
+from .layers import LayerDecomposition, to_lab
 from .rim import FIT_TOL as EXCESS_TOL
 from .rim import SPREAD_TAIL
 
@@ -246,6 +246,19 @@ def fill_palette(dec: LayerDecomposition) -> list:
 
 
 BLEND_INNER_MIN_WIDTH = 2.0
+LOCAL_FILL_DEPTH = 2
+LOCAL_FILL_MIN_DE = 15.0
+
+
+def _local_fill_color(img, fill, ring, cf):
+    core = ndi.binary_erosion(fill, iterations=LOCAL_FILL_DEPTH)
+    if not core.any():
+        return cf
+    _, (iy, ix) = ndi.distance_transform_edt(~core, return_indices=True)
+    near = img[iy[ring], ix[ring]]
+    base = np.clip(np.round(np.asarray(cf) * 255), 0, 255).astype(np.uint8)
+    far = np.linalg.norm(to_lab(near[None])[0] - to_lab(base[None, None])[0, 0], axis=1) >= LOCAL_FILL_MIN_DE
+    return np.where(far[:, None], near.astype(np.float32) / 255.0, np.broadcast_to(cf, near.shape))
 
 
 def fill_alpha(img: np.ndarray, dec: LayerDecomposition) -> np.ndarray:
@@ -258,6 +271,8 @@ def fill_alpha(img: np.ndarray, dec: LayerDecomposition) -> np.ndarray:
         ring |= (a > 0) & ~ndi.binary_erosion(a > 0, iterations=1)
     parts = fill_parts(dec)
     cf = dec.modes[fill_i].rgb / 255.0 if parts is None else np.stack(fill_palette(dec))[parts[ring]]
+    if parts is None:
+        cf = _local_fill_color(img, a > 0, ring, cf)
     px = img[ring].astype(np.float32) / 255.0
     if n >= 2:
         cb = np.broadcast_to(dec.modes[n - 2].rgb / 255.0, px.shape)
