@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+
+def _stroke_beside_a_fill(open_below: bool) -> tuple[np.ndarray, np.ndarray]:
+    lbl = np.zeros((70, 140), np.int64)
+    lbl[4:56, 54:96] = 1
+    lbl[14:46, 64:86] = 2
+    lbl[20:56, 10:56] = 1
+    if open_below:
+        lbl[46:56, 10:56] = 0
+    lbl[30:46, 20:46] = 3
+    return lbl, lbl == 2
+
+
+@pytest.mark.parametrize("open_below, is_word", [(False, True), (True, False)])
+def test_a_stroke_the_border_rings_less_fully_than_the_fill_is_not_a_word(monkeypatch, open_below, is_word) -> None:
+    from scipy import ndimage as ndi
+
+    from telopscope import layers
+
+    monkeypatch.setattr(layers._STATE, "similar", np.eye(4, dtype=bool), raising=False)
+    lbl, fill = _stroke_beside_a_fill(open_below)
+    words, _ = layers._word_fills(2, fill, [[1, 0, 10]], lbl, lbl >= 1, ndi.distance_transform_edt(~fill))
+    if is_word:
+        assert [j for j, _ in words] == [3], "縁の色に塗りと同じだけ囲まれた画は、別の色の語"
+    else:
+        assert not words, "縁の色に塗りほど囲まれず背景に開いた画（背景の箱の枠など）を、別の色の語と取った"
+

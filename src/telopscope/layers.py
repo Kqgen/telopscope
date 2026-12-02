@@ -1231,6 +1231,7 @@ WORD_MIN_PX = 15  # 語の色と決まった色で、足す小片(濁点など)�
 WORD_STROKE = (0.5, 2.0)  # 語の塊の線の太さ(深さの上位 1 割)の、塗りの線の太さに対する範囲
 WORD_IN_HOLES = 0.5  # 塗りと縁で囲まれた穴(字の中の隙間)に入る割合がこれ以上の塊は語にしない
 WORD_BAND_SHARE = 0.3
+WORD_RING_GAP = 0.15
 
 
 def _stroke(mask):
@@ -1253,6 +1254,8 @@ def _word_fills(i, fill, runs, lbl, cand, dist):
     barrier = ndi.binary_dilation((lbl >= 0) & inner[np.maximum(lbl, 0)], iterations=WORD_BARRIER)
     parts, _ = ndi.label(~barrier)
     fill_parts = np.setdiff1d(np.unique(parts[fill & ~barrier]), [0])
+    around = ndi.binary_dilation(fill, iterations=WORD_RING) & ~fill & (lbl >= 0) & ~_STATE.similar[i][np.maximum(lbl, 0)]
+    enclosed = (inner[lbl[around]].mean() if around.any() else 1.0) - WORD_RING_GAP
     found = {}
     for j in np.nonzero(~taken)[0]:
         cc, n = ndi.label(cand & (lbl == j))
@@ -1266,11 +1269,12 @@ def _word_fills(i, fill, runs, lbl, cand, dist):
                 continue
             ring = ndi.binary_dilation(piece, iterations=WORD_RING) & ~piece & (lbl >= 0)
             ring &= ~_STATE.similar[j][np.maximum(lbl, 0)]
-            if not ring.any() or inner[lbl[ring]].mean() < WORD_RING_SHARE:
+            share = inner[lbl[ring]].mean() if ring.any() else 0.0
+            if share < WORD_RING_SHARE:
                 continue
             if np.isin(parts[piece & ~barrier], fill_parts).any():
                 continue
-            big = sizes[c] >= need and WORD_STROKE[0] * stroke <= _stroke(piece) <= WORD_STROKE[1] * stroke
+            big = share >= enclosed and sizes[c] >= need and WORD_STROKE[0] * stroke <= _stroke(piece) <= WORD_STROKE[1] * stroke
             band = fill & np.isin(np.arange(fill.shape[0]), np.nonzero(piece.any(axis=1))[0])[:, None] & (lbl >= 0)
             if big and band.sum() >= WORD_MIN_PX and _STATE.similar[j][lbl[band]].mean() >= WORD_BAND_SHARE:
                 joined |= piece
