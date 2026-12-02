@@ -66,7 +66,7 @@ Progress goes to stderr in English (`--quiet` turns it off). Set `TELOPSCOPE_LAN
 
 | Format | Contents |
 |---|---|
-| JSON | `fill`, `borders` (outside to inside, `width` in px and `color`), `shadow`, `glow`, `glow_outer`, `extrude`, `plate`, `fonts` (ranked), `rmse` |
+| JSON | `fill`, `borders` (outside to inside, `width` in px and `color`), `shadow`, `glow`, `glow_outer`, `extrude`, `bevel`, `inner_shadow`, `gloss`, `plate`, `fonts` (ranked), `rmse` |
 | CSS | One rule: font, fill (`color` or `linear-gradient`), the outermost stroke as `-webkit-text-stroke` with `paint-order`, glow and shadow as `text-shadow`, plate as background. Every stroke layer is also written as `--telopscope-stroke-<n>-width` / `-color` |
 | SVG | `<text>` elements stacked from the outermost stroke to the fill, with glow, shadow, and plate. Glyphs are drawn by the font of the program that displays the SVG |
 

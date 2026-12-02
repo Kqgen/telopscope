@@ -66,7 +66,7 @@ telopscope analyze frame.png --region 120,860,1800,1010 --text サンプル --fo
 
 | 形式 | 中身 |
 |---|---|
-| JSON | `fill`、`borders`（外側から内側へ。`width` は px、`color`）、`shadow`、`glow`、`glow_outer`、`extrude`、`plate`、`fonts`（近い順）、`rmse` |
+| JSON | `fill`、`borders`（外側から内側へ。`width` は px、`color`）、`shadow`、`glow`、`glow_outer`、`extrude`、`bevel`、`inner_shadow`、`gloss`、`plate`、`fonts`（近い順）、`rmse` |
 | CSS | 規則 1 つ。フォント、塗り（`color` か `linear-gradient`）、一番外の縁を `paint-order` 付きの `-webkit-text-stroke`、光彩と影を `text-shadow`、背景プレートを背景で表します。縁の全部の層は `--telopscope-stroke-<n>-width` / `-color` にも書きます |
 | SVG | 一番外の縁から塗りまでを重ねた `<text>` 要素と、光彩・影・背景プレート。字形は SVG を表示するプログラムのフォントで描かれます |
 
