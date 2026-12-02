@@ -12,6 +12,7 @@ from PIL import Image
 
 from . import export
 from .fontnames import with_names
+from .messages import text as msg
 from .pipeline import analyze as _analyze
 
 ImageLike = Union[str, PathLike, Image.Image, np.ndarray]
@@ -25,7 +26,7 @@ def load_rgb(image: ImageLike) -> np.ndarray:
         picture = image if isinstance(image, Image.Image) else Image.open(image)
         array = np.asarray(picture.convert("RGB"))
     if array.ndim != 3 or array.shape[2] < 3:
-        raise ValueError("RGB の画像を渡してください（高さ×幅×3 の配列）")
+        raise ValueError(msg("need_rgb"))
     return np.ascontiguousarray(array[..., :3], np.uint8)
 
 
@@ -36,7 +37,7 @@ def crop(array: np.ndarray, region: Region | None) -> np.ndarray:
     h, w = array.shape[:2]
     x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
     if x1 - x0 < 8 or y1 - y0 < 8:
-        raise ValueError(f"region が小さすぎるか画像の外です: {region}")
+        raise ValueError(msg("bad_region", region=region))
     return np.ascontiguousarray(array[y0:y1, x0:x1])
 
 

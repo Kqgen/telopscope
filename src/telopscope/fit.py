@@ -12,6 +12,7 @@ from scipy import ndimage as ndi
 from scipy.optimize import minimize
 
 from . import fit_gpu
+from .messages import text as msg
 from .colorfit import deepest_core
 from .effects import (BEYOND, CORE, MIN_GAIN, ONE_SIDED, SECTOR_MIN_PIXELS, SECTORS, choose_effect, common_shift, core_reach, ring_asymmetry,
                       sector_contrast, sector_index)
@@ -876,10 +877,10 @@ def try_outer_glow(m, widths, glow):
 # 段ごとの進み具合の範囲(0..1)・その段の当てはめの回数の目安・今していること。回数は 1 行のテロップでの実測(合わせて
 # 約 1,500 回、そのうち光彩の当てはめが約 500 回)から。目安を超えても範囲の上端に近づくだけで超えない
 _STAGES = {
-    "widths": (0.0, 0.2, 300, "縁の太さと色を当てはめる"),
-    "shadow": (0.2, 0.45, 500, "落ち影を探す"),
-    "effects": (0.45, 0.85, 900, "立体の影・光彩を試す"),
-    "finish": (0.85, 1.0, 300, "太さと色を詰め直す"),
+    "widths": (0.0, 0.2, 300, "stage_widths"),
+    "shadow": (0.2, 0.45, 500, "stage_shadow"),
+    "effects": (0.45, 0.85, 900, "stage_effects"),
+    "finish": (0.85, 1.0, 300, "stage_finish"),
 }
 
 
@@ -893,7 +894,7 @@ class _Progress:
 
     def enter(self, name):
         self.phase, self.count = _STAGES[name], 0
-        self.report(self.phase[0], self.phase[3])
+        self.report(self.phase[0], msg(self.phase[3]))
 
     def tick(self):
         self.count += 1

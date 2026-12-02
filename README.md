@@ -60,6 +60,8 @@ result.to_svg("style.svg", text="サンプル")
 telopscope analyze frame.png --region 120,860,1800,1010 --text サンプル --font-dir ./fonts --out style.json --css style.css --svg style.svg
 ```
 
+Progress goes to stderr in English (`--quiet` turns it off). Set `TELOPSCOPE_LANG=ja` for Japanese. Output is UTF-8.
+
 ## Output
 
 | Format | Contents |

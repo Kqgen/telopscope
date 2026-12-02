@@ -14,6 +14,7 @@ from scipy import ndimage as ndi
 
 from .fit import _de, fill_alpha, fit
 from .layers import decompose_candidates, to_lab
+from .messages import text as msg
 
 LAYER_PENALTY = 0.3  # 層を1つ増やすのに必要な誤差の改善(0..255 の RMSE)。余計な層を作らないため
 # ぼけがこれ以下で濃さがこれ以上の光彩は、縁と同じ形(塗りから距離 D 以内を 1 色で塗る)なので縁として返す。
@@ -41,7 +42,7 @@ def analyze(img: np.ndarray, text: str | None = None, top: int = 1,
     progress を渡すと (0〜100, 今していること) で段ごとに知らせる。いちばん長いのは縁・影・光彩の当てはめ。
     """
     report = progress or (lambda percent, detail: None)
-    report(3, "背景プレート（字の下の板）を探す")
+    report(3, msg("plate"))
     from .plate import find_plate
 
     plate = find_plate(img) if plate_search else None
@@ -59,18 +60,18 @@ def analyze(img: np.ndarray, text: str | None = None, top: int = 1,
         out["plate"] = _plate_pads(plate, out)
         out["cut"] = _cut_edges(out["_telop_mask"])
         return out
-    report(5, "塗りと縁の層を分ける")
+    report(5, msg("layers"))
     cands = decompose_candidates(img, top=top)
     # 全候補のテロップ範囲を合わせた共通領域で比べる。片方しか説明していない部分は誤差になる
     region = np.zeros(img.shape[:2], bool)
     for d in cands:
         region |= ndi.binary_dilation(d.labels >= 0, iterations=4)
     trials = []
-    report(10, "縁の太さ・色・影・光彩を描き直して当てはめる（いちばん長い。1〜3 分）")
+    report(10, msg("fit"))
     for index, d in enumerate(cands):
         # 当てはめの中の段と回数で 10〜85% を進める（候補が複数なら候補ごとに区切る）
         def inner(fraction: float, detail: str, index: int = index) -> None:
-            label = f"候補 {index + 1}/{len(cands)}: {detail}" if len(cands) > 1 else detail
+            label = msg("candidate", index=index + 1, total=len(cands), detail=detail) if len(cands) > 1 else detail
             report(int(10 + 75 * (index + fraction) / len(cands)), label)
 
         r = fit(img, d, region=region if len(cands) > 1 else None, progress=inner)
@@ -83,7 +84,7 @@ def analyze(img: np.ndarray, text: str | None = None, top: int = 1,
     alpha = fill_alpha(img, dec)
     if text:
         from .fontmatch import match_fonts, rerank_by_area
-        report(85, "手持ちのフォントで同じ文字列を描いて重ねる")
+        report(85, msg("fonts"))
         out["text"] = text
         fonts = match_fonts(alpha, text, top=font_top, font_dirs=font_dirs, cache=font_cache)
         # 墨の面積の一致で、重なりがほぼ同じ候補を並べ直す（Bold と Black などの隣のウェイトの取り違え対策）

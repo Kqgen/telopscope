@@ -5,12 +5,13 @@ import argparse
 import sys
 
 from .api import analyze
+from .messages import text as msg
 
 
 def _region(raw: str) -> tuple[int, int, int, int]:
     parts = [int(float(v)) for v in raw.split(",")]
     if len(parts) != 4:
-        raise argparse.ArgumentTypeError("--region は x0,y0,x1,y1 の 4 つの数で渡してください")
+        raise argparse.ArgumentTypeError(msg("region_arg"))
     return parts[0], parts[1], parts[2], parts[3]
 
 
@@ -31,6 +32,9 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     args = _parser().parse_args(argv)
     progress = None if args.quiet else (lambda pct, detail: print(f"[{pct:3d}%] {detail}", file=sys.stderr))
     result = analyze(args.image, region=args.region, text=args.text, font_dirs=args.font_dirs,

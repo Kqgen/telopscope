@@ -16,6 +16,7 @@ import numpy as np
 from scipy import ndimage as ndi
 
 from . import rim, strata
+from .messages import text as msg
 
 
 @dataclass
@@ -1192,7 +1193,7 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
     lab = to_lab(rgb)
     modes = find_flat_modes(lab)
     if not modes:
-        raise ValueError("単色の領域が見つからない")
+        raise ValueError(msg("no_flat"))
     lbl = _label_modes(lab, modes, assign_de)
     centers = np.stack([m.lab for m in modes])
     _STATE.similar = np.linalg.norm(centers[:, None] - centers[None], axis=2) < 25
@@ -1318,7 +1319,7 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
             soft_at[len(scored)] = soft
             scored.append((key, i, fill, dist, profile, runs, members if gradient else None, before))
     if not scored:
-        raise ValueError("塗りが見つからない")
+        raise ValueError(msg("no_fill"))
     scored = [t + (shifted_at.get(n), pre_at[n], ranked_at[n], soft_at[n]) for n, t in enumerate(scored)]
     scored.sort(key=lambda t: t[0], reverse=True)
     scored = _prefer_pure_fill(scored, modes)
