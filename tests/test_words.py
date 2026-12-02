@@ -45,3 +45,28 @@ def test_a_fill_piece_without_the_border_around_it_is_dropped(monkeypatch) -> No
     kept = layers._drop_unbordered(fill, [[1, 0, 10]], lbl)
     assert kept[20:40, 160:185].sum() == 0, "縁に囲まれない塗りの色の塊（背景のアイコンなど）を字として残した"
     assert kept[15:45, 15:55].all() and kept[15:45, 85:125].all(), "縁に囲まれた字の塊は残す"
+
+
+def test_a_fill_piece_off_the_line_of_letters_is_dropped() -> None:
+    from telopscope import layers
+
+    fill = np.zeros((90, 260), bool)
+    for x in (10, 70, 130, 190):
+        fill[30:80, x:x + 45] = True
+    fill[32:40, 180:186] = True
+    fill[2:22, 75:105] = True
+    kept = layers._drop_off_line(fill)
+    assert kept[2:22, 75:105].sum() == 0, "字の並ぶ高さから外れた塗りの色の塊（字の上のアイコンなど）を字として残した"
+    assert kept[30:80].sum() == fill[30:80].sum(), "字の並ぶ高さの中の字と点は残す"
+
+
+def test_vertical_letters_are_not_dropped_as_off_the_line() -> None:
+    from telopscope import layers
+
+    fill = np.zeros((260, 90), bool)
+    fill[10:55, 30:80] = True
+    for y in (70, 130, 190):
+        fill[y:y + 45, 30:54] = True
+        fill[y:y + 45, 56:80] = True
+    kept = layers._drop_off_line(fill)
+    assert kept.sum() == fill.sum(), "縦書きの字を、字の並ぶ高さから外れた塊として外した"

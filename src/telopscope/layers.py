@@ -1374,6 +1374,32 @@ def _drop_unbordered(fill, runs, lbl):
     return fill if kept.sum() < (1 - POCKET_MAX_DROP) * fill.sum() else kept
 
 
+OFF_LINE_BODY = 0.5
+OFF_LINE_OVERLAP = 0.5
+
+
+def _drop_off_line(fill):
+    cc, n = ndi.label(fill)
+    if n < 3:
+        return fill
+    sizes = ndi.sum(fill, cc, range(1, n + 1))
+    boxes = ndi.find_objects(cc)
+    ys, xs = np.nonzero(fill)
+    axis = 1 if np.ptp(ys) > np.ptp(xs) else 0
+    rows = np.zeros(fill.shape[axis], int)
+    for size, sl in zip(sizes, boxes):
+        if size >= OFF_LINE_BODY * np.median(sizes):
+            rows[sl[axis]] += 1
+    rows = rows >= 2
+    keep = np.ones(n + 1, bool)
+    keep[0] = False
+    for c, sl in enumerate(boxes, start=1):
+        if rows[sl[axis]].mean() < OFF_LINE_OVERLAP:
+            keep[c] = False
+    kept = keep[cc]
+    return fill if kept.sum() < (1 - POCKET_MAX_DROP) * fill.sum() else kept
+
+
 def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7, max_dist=60) -> list:
     """塗りの候補ごとの層分解を、縁らしさの得点が高い順に top 個返す。最終判断は描き直しの誤差で行う。"""
     lab = to_lab(rgb)
@@ -1536,7 +1562,7 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
         if not t[5]:
             fill = fill | _rescue_dropped(t[9], fill, grad)
             fill = fill | _rescue_cut_pieces(fill, lbl, np.nonzero(_STATE.similar[t[1]])[0], edge, grad)
-        bordered = _drop_unbordered(fill, t[5], lbl)
+        bordered = _drop_off_line(_drop_unbordered(fill, t[5], lbl))
         if bordered.sum() < fill.sum():
             fill, dist = bordered, ndi.distance_transform_edt(~bordered)
         words, joined = _word_fills(t[1], fill, t[5], lbl, cand, dist)
