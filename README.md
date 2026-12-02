@@ -24,13 +24,13 @@ The estimate is made by drawing candidate styles and comparing them with the ima
 ## Install
 
 ```bash
-pip install telopscope
+pip install "telopscope @ git+https://github.com/Kqgen/telopscope"
 ```
 
 Python 3.10 or later. GPU acceleration (CUDA) is optional:
 
 ```bash
-pip install "telopscope[gpu]"
+pip install "telopscope[gpu] @ git+https://github.com/Kqgen/telopscope"
 ```
 
 Without `torch`, or with `TELOPSCOPE_GPU=0`, telopscope runs on the CPU.

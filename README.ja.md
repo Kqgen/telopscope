@@ -24,13 +24,13 @@ JSON・CSS・SVG に書き出します。
 ## インストール
 
 ```bash
-pip install telopscope
+pip install "telopscope @ git+https://github.com/Kqgen/telopscope"
 ```
 
 Python 3.10 以降が必要です。GPU（CUDA）での高速化は任意です。
 
 ```bash
-pip install "telopscope[gpu]"
+pip install "telopscope[gpu] @ git+https://github.com/Kqgen/telopscope"
 ```
 
 `torch` が無い時、または `TELOPSCOPE_GPU=0` の時は CPU で動きます。
