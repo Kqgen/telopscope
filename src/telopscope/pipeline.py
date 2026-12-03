@@ -67,6 +67,7 @@ def analyze(img: np.ndarray, text: str | None = None, top: int = 1,
     region = np.zeros(img.shape[:2], bool)
     for d in cands:
         region |= ndi.binary_dilation(d.labels >= 0, iterations=4)
+    ground = _plate_ground(img) if on_plate else None
     trials = []
     report(10, msg("fit"))
     for index, d in enumerate(cands):
@@ -75,7 +76,8 @@ def analyze(img: np.ndarray, text: str | None = None, top: int = 1,
             label = msg("candidate", index=index + 1, total=len(cands), detail=detail) if len(cands) > 1 else detail
             report(int(10 + 75 * (index + fraction) / len(cands)), label)
 
-        r = fit(img, d, region=region if len(cands) > 1 else None, progress=inner)
+        tint = None if ground is None else _sandwiched_ink(img, d, ground)
+        r = fit(img, d, region=region if len(cands) > 1 else None, progress=inner, tint=tint)
         score = r.rmse + LAYER_PENALTY * _layer_count(r.borders)
         trials.append((score, r, d))
     trials.sort(key=lambda t: t[0])
@@ -89,7 +91,6 @@ def analyze(img: np.ndarray, text: str | None = None, top: int = 1,
         out["text"] = text
         shape = alpha
         fonts = match_fonts(shape, text, top=font_top, font_dirs=font_dirs, cache=font_cache)
-        ground = _plate_ground(img) if on_plate else None
         taken = dec if ground is None else _take_plate_ink(img, dec, ground)
         if taken is not dec:
             wider = np.maximum(alpha, fill_alpha(img, taken))
@@ -115,6 +116,19 @@ def _plate_ground(img: np.ndarray):
     edge = np.concatenate([lab[:2].reshape(-1, 3), lab[-2:].reshape(-1, 3), lab[:, :2].reshape(-1, 3), lab[:, -2:].reshape(-1, 3)])
     mid = np.median(edge, axis=0)
     return mid if np.percentile(np.linalg.norm(edge - mid, axis=1), 90) < PLATE_EDGE_SPREAD else None
+
+
+def _sandwiched_ink(img: np.ndarray, dec, ground):
+    fill = dec.labels == len(dec.modes) - 1
+    lab = to_lab(img).reshape(img.shape[0], img.shape[1], 3)
+    ink = (dec.labels == -1) & (np.linalg.norm(lab - ground, axis=2) >= PLATE_INK_DE)
+    ink = ndi.binary_opening(ink, iterations=1)
+    cc, n = ndi.label(ink)
+    if n == 0:
+        return None
+    near = np.unique(cc[ndi.binary_dilation(fill, iterations=2) & ink])
+    keep = np.isin(cc, near[near > 0])
+    return keep if keep.any() else None
 
 
 def _take_plate_ink(img: np.ndarray, dec, ground):

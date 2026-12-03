@@ -374,11 +374,13 @@ def _refine_parts(m, cores, sim):
     m.paint_fill()
 
 
-def refine_layer_colors(m, widths, shadow, layers, vis, iters=3):
+def refine_layer_colors(m, widths, shadow, layers, vis, iters=3, tint=None):
     """戻り値: 層ごとの色の指定(外側の縁→…→塗り)。単色は '#RRGGBB'、グラデは dict(gradient=...)。
     m.colors は描き直しに使う形(単色 (3,) かグラデの色の像 HxWx3)に置き換わる。"""
     n = len(layers)
     cores = [core_mask(vis[k], m.roi) for k in range(n)]
+    if tint is not None:
+        cores[n - 1] = cores[n - 1] | (tint & m.roi)
     grads = [detect_gradient(m.img, layers[k], cores[k], in_gamut=k < n - 1) for k in range(n)]
     grads = [g if k == n - 1 else trim_stray_ends(g) for k, g in enumerate(grads)]
     # 線の中心が取れない細い縁(2〜3px)は、どの画素も縁の外の背景と混ざるので、位置で色が変わって見えるのは背景の色。

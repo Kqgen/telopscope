@@ -926,7 +926,7 @@ def _shadow_reach(widths, max_shadow: float, spread_limit: float, blur_limit: fl
     return int(min(sum(widths) + max_shadow, 30) + np.ceil(wider))
 
 
-def fit(img: np.ndarray, dec: LayerDecomposition, max_shadow=30, region=None, progress=None) -> FitResult:
+def fit(img: np.ndarray, dec: LayerDecomposition, max_shadow=30, region=None, progress=None, tint=None) -> FitResult:
     """progress を渡すと (0..1, 今していること) で段ごと・当てはめ 10 回ごとに知らせる。progress が例外を投げると止まる。"""
     m = Model(img, dec, region=region)
     stages = _Progress(progress) if progress is not None else None
@@ -1078,7 +1078,10 @@ def fit(img: np.ndarray, dec: LayerDecomposition, max_shadow=30, region=None, pr
     # 色: 線の中心でグラデか単色かを決め、描き直し→劣化の再現(ぼけ・JPEG)→元画像と比べて詰める
     from .colorfit import refine_layer_colors
     layers, vis = layer_visibility(m, widths, shadow)
-    specs = refine_layer_colors(m, widths, shadow, layers, vis)
+    if tint is not None:
+        y0, y1, x0, x1 = m.box
+        tint = tint[y0:y1, x0:x1]
+    specs = refine_layer_colors(m, widths, shadow, layers, vis, tint=tint)
     flat = [np.asarray(c).reshape(-1, 3).mean(axis=0) if np.ndim(c) == 3 else c for c in m.colors]
     if m.fill_parts is not None:
         flat[-1] = m.fill_palette[0]
