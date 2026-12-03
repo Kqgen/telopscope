@@ -1083,13 +1083,13 @@ def fit(img: np.ndarray, dec: LayerDecomposition, max_shadow=30, region=None, pr
     if m.fill_parts is not None:
         flat[-1] = m.fill_palette[0]
     gloss, glossed_fill = fit_gloss(m)
-    bevel, inner_shadow = fit_relief(m)
+    bevel, inner_shadow, relief_fill = fit_relief(m)
     final = m.loss(widths, shadow)
     offsets = list(m.dec.offsets) if m.layer_dist is not None else [None] * nb
     kept_w, kept_c, kept_o = drop_thin_layers(widths, flat[:-1], offsets, flat[-1], outside_color(m))
     borders = merge_same_color(kept_w, kept_c, offsets=kept_o)
     attach_border_specs(borders, kept_c, flat[:-1], specs[:-1])
-    fill = glossed_fill or specs[-1]
+    fill = glossed_fill or relief_fill or specs[-1]
     return FitResult(
         fill=fill,
         borders=borders,
@@ -1122,22 +1122,31 @@ def fit_gloss(m) -> tuple[dict | None, dict | None]:
     return p, {"gradient": {"colors": [hexcolor(c * 255) for c in ends], "angle": 90.0}}
 
 
-def fit_relief(m) -> tuple[dict | None, dict | None]:
+RELIEF_LIT = 90
+
+
+def fit_relief(m) -> tuple[dict | None, dict | None, str | None]:
     from . import bevel as B
     from . import inset as I
-    base = m.colors[-1] if np.ndim(m.colors[-1]) == 3 else np.broadcast_to(np.asarray(m.colors[-1], np.float32), m.img.shape)
     inside = m.alpha_fill > 0.95
+    bases = [(m.colors[-1] if np.ndim(m.colors[-1]) == 3 else np.broadcast_to(np.asarray(m.colors[-1], np.float32), m.img.shape), None)]
+    if np.ndim(m.colors[-1]) != 3 and inside.any():
+        lit = np.percentile(m.img[inside], RELIEF_LIT, axis=0).astype(np.float32)
+        bases.append((np.broadcast_to(lit, m.img.shape), hexcolor(np.clip(lit, 0, 1) * 255)))
     tried = []
     for k, mod in enumerate((B, I)):
-        p = mod.fit(m.img, base, m.alpha_fill, inside)
-        if p is not None:
-            shaded = mod.shade(base, m.alpha_fill, p)
-            tried.append((float(((shaded - m.img)[inside] ** 2).mean()), k, p, shaded))
+        for base, fill in bases:
+            p = mod.fit(m.img, base, m.alpha_fill, inside)
+            if p is not None:
+                shaded = mod.shade(base, m.alpha_fill, p)
+                tried.append((float(((shaded - m.img)[inside] ** 2).mean()), k, p, shaded, fill))
+    plain = float(((bases[0][0] - m.img)[inside] ** 2).mean()) if inside.any() else 0.0
+    tried = [t for t in tried if t[4] is None or t[0] <= (1 - I.MIN_GAIN) * plain]
     if not tried:
-        return None, None
-    _, k, p, shaded = min(tried, key=lambda t: t[0])
+        return None, None, None
+    _, k, p, shaded, fill = min(tried, key=lambda t: t[0])
     m.colors[-1] = shaded
-    return (p, None) if k == 0 else (None, p)
+    return (p, None, fill) if k == 0 else (None, p, fill)
 
 
 def _word_records(m) -> list | None:
