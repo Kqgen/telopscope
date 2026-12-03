@@ -35,7 +35,8 @@ REACH_DE = 30.0
 
 def analyze(img: np.ndarray, text: str | None = None, top: int = 1,
             font_dirs: list[Path] | None = None, font_cache: Path | None = None, font_top: int = 10,
-            progress: Callable[[int, str], None] | None = None, plate_search: bool = True) -> dict:
+            progress: Callable[[int, str], None] | None = None, plate_search: bool = True,
+            on_plate: bool = False) -> dict:
     """テロップの周りを余白付きで切り抜いた RGB 画像から、塗り・縁の層・影と（text があれば）フォントの候補を返す。
 
     戻り値の _alpha_fill（塗りの形 0..1）と _telop_mask（テロップの範囲）は JSON にしない作業用の配列。
@@ -50,7 +51,7 @@ def analyze(img: np.ndarray, text: str | None = None, top: int = 1,
         # 板があると層分解は板そのものを塗りと取るので、板の中（角丸を外した所）だけで字を測り、形は元の切り抜きの位置へ戻す
         x0, y0, x1, y1 = plate.pop("inner")
         out = analyze(np.ascontiguousarray(img[y0:y1, x0:x1]), text, top, font_dirs, font_cache, font_top, progress,
-                      plate_search=False)
+                      plate_search=False, on_plate=True)
         for key in ("_alpha_fill", "_telop_mask"):
             whole = np.zeros(img.shape[:2], out[key].dtype)
             whole[y0:y1, x0:x1] = out[key]
@@ -86,15 +87,52 @@ def analyze(img: np.ndarray, text: str | None = None, top: int = 1,
         from .fontmatch import match_fonts, rerank_by_area
         report(85, msg("fonts"))
         out["text"] = text
-        fonts = match_fonts(alpha, text, top=font_top, font_dirs=font_dirs, cache=font_cache)
+        shape = alpha
+        fonts = match_fonts(shape, text, top=font_top, font_dirs=font_dirs, cache=font_cache)
+        ground = _plate_ground(img) if on_plate else None
+        taken = dec if ground is None else _take_plate_ink(img, dec, ground)
+        if taken is not dec:
+            wider = np.maximum(alpha, fill_alpha(img, taken))
+            more = match_fonts(wider, text, top=font_top, font_dirs=font_dirs, cache=font_cache)
+            if more and (not fonts or more[0]["iou"] > fonts[0]["iou"]):
+                shape, fonts = wider, more
         # 墨の面積の一致で、重なりがほぼ同じ候補を並べ直す（Bold と Black などの隣のウェイトの取り違え対策）
-        out["fonts"] = rerank_by_area(fonts, text, float(alpha.sum()), alpha) if fonts else []
+        out["fonts"] = rerank_by_area(fonts, text, float(shape.sum()), shape) if fonts else []
     if out.get("words"):
         out["words"] = [dict(word, box=_mask_box(piece)) for word, (_, piece) in zip(out["words"], dec.words)]
     out["_alpha_fill"] = alpha
     out["_telop_mask"] = dec.labels >= 0
     out["cut"] = cut_sides(img, dec.labels)
     return out
+
+
+PLATE_EDGE_SPREAD = 6.0
+PLATE_INK_DE = 25.0
+
+
+def _plate_ground(img: np.ndarray):
+    lab = to_lab(img).reshape(img.shape[0], img.shape[1], 3)
+    edge = np.concatenate([lab[:2].reshape(-1, 3), lab[-2:].reshape(-1, 3), lab[:, :2].reshape(-1, 3), lab[:, -2:].reshape(-1, 3)])
+    mid = np.median(edge, axis=0)
+    return mid if np.percentile(np.linalg.norm(edge - mid, axis=1), 90) < PLATE_EDGE_SPREAD else None
+
+
+def _take_plate_ink(img: np.ndarray, dec, ground):
+    import dataclasses
+
+    fill_i = len(dec.modes) - 1
+    lab = to_lab(img).reshape(img.shape[0], img.shape[1], 3)
+    ink = (dec.labels == -1) & (np.linalg.norm(lab - ground, axis=2) >= PLATE_INK_DE)
+    ink = ndi.binary_erosion(ndi.binary_opening(ink, iterations=1), iterations=1)
+    if not ink.any() or not (dec.labels >= 0).any():
+        return dec
+    _, (iy, ix) = ndi.distance_transform_edt(dec.labels < 0, return_indices=True)
+    take = ink & (dec.labels[iy, ix] == fill_i)
+    if not take.any():
+        return dec
+    labels = dec.labels.copy()
+    labels[take] = fill_i
+    return dataclasses.replace(dec, labels=labels, outside=dec.outside & ~take)
 
 
 def _mask_box(mask: np.ndarray) -> list[int]:
