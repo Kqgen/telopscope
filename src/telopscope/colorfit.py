@@ -84,20 +84,28 @@ def deepest_core(region):
     return core
 
 
-def _deep_core(vis, roi):
+def _deep_core(vis, roi, solid=None):
     """層の中で輪郭から遠い画素。線が細くて中心が取れない時は None。"""
     region = (vis >= 0.5) & roi
     if region.sum() < 10:
         return None
     # 線の太さの代表値は上位 10% の深さ(最大値だと、1か所の太い塊だけが「中心」になってしまう)
-    depth, thick = stroke_depths(region, 90)
-    core = (thick >= 1.5) & (depth >= np.maximum(1.5, 0.6 * thick))
+    depth, thick = stroke_depths(region if solid is None else region | solid, 90)
+    core = (thick >= 1.5) & (depth >= np.maximum(1.5, 0.6 * thick)) & region
     return core if core.sum() >= 15 else None
 
 
-def core_mask(vis, roi):
+TINT_BRIDGE = 3
+
+
+def tint_solid(tint, vis, roi):
+    region = (vis >= 0.5) & roi
+    return tint | (ndi.binary_dilation(tint, iterations=TINT_BRIDGE) & ndi.binary_dilation(region, iterations=TINT_BRIDGE))
+
+
+def core_mask(vis, roi, solid=None):
     """層の中で輪郭から遠い画素(ぼけ・圧縮が届きにくい)。細い層は見えている所全体。"""
-    core = _deep_core(vis, roi)
+    core = _deep_core(vis, roi, solid)
     if core is not None:
         return core
     region = (vis >= 0.5) & roi
@@ -374,11 +382,39 @@ def _refine_parts(m, cores, sim):
     m.paint_fill()
 
 
+def _settle_after_degrade(m, widths, shadow, deg, layer, core, param, k, reach=(-0.02, -0.01, 0.01, 0.02)):
+    cols, stops, th = param
+    stops = [float(t) for t in stops]
+    ys, xs = np.nonzero(core)
+    u = grad_u(layer, th)[ys, xs]
+    _, M_obs, w = _binned(u, m.img[ys, xs])
+
+    def err(st):
+        m.colors[k] = grad_map(layer, cols, st, th)
+        pred, _ = m.render(widths, shadow)
+        _, M_sim, _ = _binned(u, degrade_in_place(m, pred, deg)[ys, xs])
+        return float((np.abs(M_sim - M_obs).sum(axis=1) * w).sum())
+
+    best = err(stops)
+    for j in range(1, len(stops) - 1):
+        base = stops[j]
+        for dt in reach:
+            t = round(base + dt, 2)
+            if not stops[j - 1] < t < stops[j + 1]:
+                continue
+            st = stops[:j] + [t] + stops[j + 1:]
+            e = err(st)
+            if e < best:
+                best, stops = e, st
+    return [cols, stops, th]
+
+
 def refine_layer_colors(m, widths, shadow, layers, vis, iters=3, tint=None):
     """戻り値: 層ごとの色の指定(外側の縁→…→塗り)。単色は '#RRGGBB'、グラデは dict(gradient=...)。
     m.colors は描き直しに使う形(単色 (3,) かグラデの色の像 HxWx3)に置き換わる。"""
     n = len(layers)
-    cores = [core_mask(vis[k], m.roi) for k in range(n)]
+    ink_solid = None if tint is None else tint_solid(tint, vis[n - 1], m.roi)
+    cores = [core_mask(vis[k], m.roi, ink_solid if k == n - 1 else None) for k in range(n)]
     if tint is not None:
         cores[n - 1] = cores[n - 1] | (tint & m.roi)
     grads = [detect_gradient(m.img, layers[k], cores[k], in_gamut=k < n - 1) for k in range(n)]
@@ -462,6 +498,10 @@ def refine_layer_colors(m, widths, shadow, layers, vis, iters=3, tint=None):
             grads[k], params[k] = None, solid
         else:
             m.colors[k], params[k] = keep_c, keep_p
+    k = n - 1
+    if grads[k] is not None and parts is None and cores[k].sum() >= 10:
+        params[k] = _settle_after_degrade(m, widths, shadow, deg, layers[k], cores[k], params[k], k)
+        m.colors[k] = grad_map(layers[k], *params[k])
     specs = []
     for k in range(n):
         if grads[k] is None:
