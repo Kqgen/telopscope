@@ -537,6 +537,21 @@ def _prefer_enclosed_fill(scored):
     return scored
 
 
+GRADIENT_TIE = 0.98
+GRADIENT_TIE_GAIN = 0.02
+
+
+def _prefer_gradient_of_seed(scored):
+    if len(scored) < 2 or scored[0][6] is not None or not scored[0][5]:
+        return scored
+    top = scored[0]
+    for j, cand in enumerate(scored[1:], start=1):
+        if (cand[1] == top[1] and cand[6] is not None and cand[5] and cand[0][0] >= GRADIENT_TIE * top[0][0]
+                and not (top[2] & ~cand[2]).any() and (cand[2] & ~top[2]).sum() >= GRADIENT_TIE_GAIN * top[2].sum()):
+            return [cand] + scored[:j] + scored[j + 1:]
+    return scored
+
+
 def _prefer_holed_fill(scored):
     if len(scored) < 2 or not scored[0][5]:
         return scored
@@ -624,6 +639,12 @@ def _band_grads(dist, grad, bins):
         if band.any():
             out.append(float(np.median(grad[band])))
     return out
+
+
+def _with_plain_sharp(sharp, runs, plain_sharp):
+    while len(sharp) < len(runs) and runs[len(sharp)][0] in plain_sharp:
+        sharp = sharp + [runs[len(sharp)]]
+    return sharp
 
 
 def _sharp_runs(runs, dist, grad, min_grad=6.0, modes=None, outside=None):
@@ -1451,6 +1472,7 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
         # 似た色だけの塗り(今までの形)と、グラデの色の山をまとめた塗りの 2 通りを候補にする。グラデの方は縁が残る時だけ
         # (縁の無い字では、背景のなめらかな色の移りをたどって背景を塗りにしてしまう)
         plain_kept = None
+        plain_sharp = set()
         for members in [plain] + ([group] if len(group) > len(plain) else []):
             gradient = members is not plain
             fill = plain_fill
@@ -1496,6 +1518,10 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
             runs = _fill_gaps(runs, rgb, lab, dist, modes, i, bg_start, bg_rgb)
             whole = len(runs)
             sharp = _sharp_runs(runs, dist, grad, modes=modes, outside=outside_k)
+            if gradient:
+                sharp = _with_plain_sharp(sharp, runs, plain_sharp)
+            else:
+                plain_sharp = {r[0] for r in sharp}
             # 一番外の層が帯の外まで広がる色なら背景(背景の一部が縁の外側に偶然ひと回り並んだもの)
             by_band = edge_kept is not None and edge_kept[-1] == "band"
             enclosed = ndi.binary_fill_holes(fill) & ~fill
@@ -1544,6 +1570,7 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
     scored = _prefer_unsplit_fill(scored, modes)
     scored = _prefer_enclosed_fill(scored)
     scored = _prefer_holed_fill(scored)
+    scored = _prefer_gradient_of_seed(scored)
     out = []
     for t in scored[:top]:
         shifted = t[8] if t[8] is not None else _shifted_read(lab, t[2], lbl, modes, grad, max_dist, assign_de)
