@@ -1609,3 +1609,75 @@ def test_a_gradient_without_a_border_does_not_take_a_pale_icon_apart_from_the_te
     for dec in decompose_candidates(rgb, top=3, ground=_plate_ground(rgb)):
         got = dec.labels == len(dec.modes) - 1
         assert not (got[:, 105:].any() and got[:, :100].any()), "字の塗りに離れたアイコンを足した"
+
+
+GOLD5 = ((0.0, (253, 242, 191)), (0.29, (248, 209, 97)), (0.49, (169, 117, 32)), (0.56, (249, 222, 123)), (1.0, (183, 125, 39)))
+
+
+def _gold5_text(blob: bool, tilt: float = 0.0):
+    """縁の付いた「黄金の一撃」を縦の金の 5 色のグラデで描き、JPEG にした画と、行の下半分だけにある離れた字の部分(「黄」の「八」)の形。
+    blob なら、字の右の上の方に、グラデの中ほどの暗い色の小さな四角を置く。tilt はグラデの傾き(1px 右へ進むごとに下がる px)。"""
+    from scipy import ndimage as ndi
+
+    width, height = 650, 190
+    font = ImageFont.truetype(str(FONTS / "NotoSerifJP-Black.otf"), 300)
+    mask = Image.new("L", (width * 3, height * 3), 0)
+    ImageDraw.Draw(mask).text((90, 60), "黄金の一撃", font=font, fill=255)
+    glyph = np.asarray(mask) >= 128
+    ys = np.nonzero(glyph.any(axis=1))[0]
+    yy, xx = np.mgrid[:height * 3, :width * 3]
+    t = np.clip((yy - ys[0] + tilt * (xx - width * 1.5)) / (ys[-1] - ys[0]), 0, 1)
+    ramp = np.stack([np.interp(t, [p for p, _ in GOLD5], [c[k] for _, c in GOLD5]) for k in range(3)], axis=2)
+    image = np.zeros((height * 3, width * 3, 3), np.uint8) + np.array([90, 60, 30], np.uint8)
+    if blob:
+        image[ys[0] + 30:ys[0] + 54, 1770:1800] = BLOB_RGB
+    image[ndi.distance_transform_edt(~glyph) <= 24] = (58, 34, 8)
+    image[glyph] = ramp[glyph]
+    out = Image.fromarray(image).resize((width, height), Image.LANCZOS)
+    buf = io.BytesIO()
+    out.save(buf, "JPEG", quality=75)
+    fill = np.asarray(mask.resize((width, height), Image.BOX)) >= 128
+    cc, n = ndi.label(fill)
+    low = np.zeros_like(fill)
+    for c in range(1, n + 1):
+        if np.nonzero((cc == c).any(axis=1))[0].min() > (ys[0] + ys[-1]) / 6:
+            low |= cc == c
+    return np.asarray(Image.open(buf).convert("RGB")), ndi.binary_erosion(low)
+
+
+BLOB_RGB = (169, 117, 32)
+
+
+def test_lower_pieces_of_a_bordered_gold_gradient_stay_in_the_fill() -> None:
+    # 縁付きの縦の金のグラデで「黄」の下の「八」は行の下半分の暗い色だけでできていて、明るい種の色とも
+    # 塗りとも離れているので塗りから落ちた
+    rgb, low = _gold5_text(blob=False)
+    for dec in decompose_candidates(rgb, top=3):
+        got = dec.labels == len(dec.modes) - 1
+        assert (got & low).sum() > 0.85 * low.sum(), "行の下半分だけの離れた字の部分を塗りから落とした"
+
+
+def test_a_piece_of_a_tilted_gradient_is_matched_against_the_fill_near_it() -> None:
+    # 94.5° に傾いた金のグラデで、左の端の「L」の下の部分を行全体の塗りの色と比べると色がずれて、塗りから落ちた
+    from telopscope.layers import _row_matched_pieces
+
+    yy, xx = np.mgrid[:100, :700]
+    lab = np.dstack([30 + 0.5 * yy + 0.08 * xx, np.zeros((100, 700)), 40 + 0.0 * yy]).astype(np.float64)
+    fill = np.zeros((100, 700), bool)
+    for x0 in range(90, 700, 70):
+        fill[20:80, x0:x0 + 40] = True
+    piece = np.zeros_like(fill)
+    piece[50:80, 30:70] = True
+    lbl = np.where(fill | piece, 0, 1)
+    got = _row_matched_pieces(fill, lbl, fill | piece, [0], lab)
+    assert got[piece].all(), "傾いたグラデで、近くの塗りと同じ色の離れた字の部分を足さなかった"
+
+
+def test_a_piece_off_the_colour_of_its_rows_is_not_added_to_a_gold_gradient() -> None:
+    rgb, _ = _gold5_text(blob=True)
+    blob = to_lab(np.array([[BLOB_RGB]], np.uint8))[0, 0]
+    for dec in decompose_candidates(rgb, top=3):
+        if np.linalg.norm(dec.modes[-1].lab - blob) < 25:
+            continue
+        got = dec.labels == len(dec.modes) - 1
+        assert not got[:, 580:].any(), "同じ高さの塗りと色の違う離れた物を塗りに足した"

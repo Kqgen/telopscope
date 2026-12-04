@@ -1269,6 +1269,24 @@ def _adds_only_apart(fill, base):
     return float(attached.sum() / added.sum()) < GRADIENT_ATTACHED_SHARE
 
 
+ROW_PIECE_DE = 6.0
+
+
+def _row_matched_pieces(fill, lbl, cand, members, lab):
+    cc, _ = ndi.label(cand & np.isin(lbl, members) & ~fill)
+    out = np.zeros_like(fill)
+    reach = int(fill.any(axis=1).sum())
+    for c, box in enumerate(ndi.find_objects(cc), 1):
+        piece = cc[box] == c
+        near = fill[:, max(0, box[1].start - reach):box[1].stop + reach]
+        here = lab[:, max(0, box[1].start - reach):box[1].stop + reach]
+        de = [np.linalg.norm(lab[box][y][piece[y]].mean(axis=0) - here[box[0].start + y][near[box[0].start + y]].mean(axis=0))
+              for y in np.nonzero(piece.any(axis=1) & near[box[0]].any(axis=1))[0]] or [np.inf]
+        if np.median(de) <= ROW_PIECE_DE:
+            out[box] |= piece
+    return out
+
+
 def _close_gradient_gaps(fill, lbl, members):
     """グラデの塗りの中で、どの色の山にも近くない(色の付かない)画素の穴を塗りに入れる。
     色の山の間が 24 以上離れたグラデでは、間の色の画素が色の山から外れ、塗りに帯状の穴が開く。"""
@@ -1692,6 +1710,10 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
             print("rim", t[1], rim_run, rim_excess)
         fill = t[2]
         dist = t[3]
+        if t[6] is not None:
+            apart = _row_matched_pieces(fill, lbl, cand, t[6], lab)
+            if apart.any():
+                fill, dist = fill | apart, ndi.distance_transform_edt(~(fill | apart))
         if len(runs) >= 2:
             open_fill = _drop_pockets(fill, runs, lbl)
             if open_fill.sum() < fill.sum():
