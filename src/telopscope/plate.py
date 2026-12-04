@@ -35,6 +35,13 @@ SEE_MIN_SPREAD = 6.0      # 板の外の背景の明るさのばらつき（L �
 SEE_OPAQUE = 0.12         # 板の中のばらつき ÷ 板の外のばらつき がこれ未満なら不透明（圧縮のにじみの分）
 SEE_MIN_OPACITY = 0.3     # 推し量った濃さの下限
 SEE_MIN_PIXELS = 200      # 板の中・外の、測りに使う画素の数の下限
+FRAME_SCAN = 24
+FRAME_START = 5
+FRAME_TOL = 14.0
+FRAME_SHARE = 0.8
+FRAME_MIN_WIDTH = 2
+FRAME_MIN_SIDES = 2
+FRAME_SIDE_DE = 15.0
 
 
 def _hex(c) -> str:
@@ -170,6 +177,47 @@ def see_through(img: np.ndarray, lab: np.ndarray, rect: np.ndarray, inner: tuple
     return round(alpha, 2), np.clip((mean_in - (1.0 - alpha) * mean_out) / alpha, 0, 255)
 
 
+def _side_frame(lines: list[np.ndarray], plate_lab: np.ndarray, room: int) -> tuple[int, np.ndarray, bool] | None:
+    meds = [np.median(line, axis=0) for line in lines]
+    for start in range(min(FRAME_START, len(meds) - 2)):
+        color = np.median(meds[start:start + 3], axis=0)
+        if np.linalg.norm(color - plate_lab) >= PLATE_OUT_DE and max(np.linalg.norm(m - color) for m in meds[start:start + 3]) < FRAME_TOL:
+            break
+    else:
+        return None
+    end = start + 1
+    while end < len(lines) and float((np.linalg.norm(lines[end] - color, axis=-1) < FRAME_TOL).mean()) >= FRAME_SHARE:
+        end += 1
+    if end - start < FRAME_MIN_WIDTH:
+        return None
+    if end < len(lines):
+        return end, color, True
+    return (end, color, False) if room < FRAME_SCAN else None
+
+
+def _frame(img: np.ndarray, lab: np.ndarray, x0: int, y0: int, x1: int, y1: int,
+           plate_lab: np.ndarray) -> tuple[int, str] | None:
+    h, w = lab.shape[:2]
+    cy, cx = max(1, (y1 - y0) // 4), max(1, (x1 - x0) // 4)
+    sides = ((lambda d: (y0 - 1 - d, slice(x0 + cx, x1 - cx)), y0),
+             (lambda d: (y1 + d, slice(x0 + cx, x1 - cx)), h - y1),
+             (lambda d: (slice(y0 + cy, y1 - cy), x0 - 1 - d), x0),
+             (lambda d: (slice(y0 + cy, y1 - cy), x1 + d), w - x1))
+    found = []
+    for at, room in sides:
+        lines = [lab[at(d)] for d in range(min(FRAME_SCAN, room))]
+        got = _side_frame(lines, plate_lab, room) if len(lines) >= 3 else None
+        if got is not None:
+            found.append((*got, [img[at(d)] for d in range(got[0])]))
+    groups = [[f for f in found if np.linalg.norm(f[1] - ref[1]) <= FRAME_SIDE_DE] for ref in found]
+    found = max(groups, key=len, default=[])
+    closed = [width for width, _, seen, _ in found if seen]
+    if not closed or len(found) < FRAME_MIN_SIDES:
+        return None
+    pixels = np.concatenate([np.concatenate([p.reshape(-1, 3) for p in band]) for _, _, _, band in found])
+    return int(np.median(closed)), _hex(np.median(pixels, axis=0))
+
+
 def find_plate(img: np.ndarray) -> dict | None:
     """RGB の切り抜きから背景プレートを探す。見つかれば {x, y, w, h, radius, color, opacity, border_width, border_color,
     inner: (x0, y0, x1, y1)}（inner は板の中で角丸を外した、字を測るための範囲）。無ければ None。"""
@@ -206,7 +254,8 @@ def find_plate(img: np.ndarray) -> dict | None:
         if inner[2] - inner[0] < 8 or inner[3] - inner[1] < 8:
             continue
         opacity, color = see_through(img, lab, rect, inner, color)
-        return {"x": int(rx0), "y": int(ry0), "w": int(rx1 - rx0), "h": int(ry1 - ry0), "radius": round(radius, 1),
-                "color": _hex(color), "opacity": opacity, "border_width": 0, "border_color": "#000000",
-                "inner": tuple(int(v) for v in inner)}
+        bw, bc = _frame(img, lab, rx0, ry0, rx1, ry1, mode.lab) or (0, "#000000")
+        return {"x": int(rx0 - bw), "y": int(ry0 - bw), "w": int(rx1 - rx0 + 2 * bw), "h": int(ry1 - ry0 + 2 * bw),
+                "radius": round(radius + bw if radius >= FRAME_MIN_WIDTH else radius, 1), "color": _hex(color), "opacity": opacity,
+                "border_width": bw, "border_color": bc, "inner": tuple(int(v) for v in inner)}
     return None

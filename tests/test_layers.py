@@ -1463,3 +1463,29 @@ def test_a_second_band_all_around_stays_in_the_outer_border() -> None:
     layers_module, lab, fill, modes = _disc_with_outer_band(extruded=False)
     runs, excess = layers_module._one_sided_tail([[1, 0, 6], [2, 6, 16]], [[1, 0, 16]], lab, fill, modes, 60)
     assert runs == [[1, 0, 16]] and excess is None, "全周にある 2 色目の帯を縁から外した"
+
+
+def _framed_plate(frame: bool) -> np.ndarray:
+    font = ImageFont.truetype(str(FONTS / "BIZUDPGothic-Bold.ttf"), 90)
+    rng = np.random.default_rng(11)
+    blocks = rng.integers(60, 200, (20, 80, 3))
+    image = Image.fromarray(np.repeat(np.repeat(blocks, 15, axis=0), 15, axis=1)[:240, :1120].astype(np.uint8))
+    draw = ImageDraw.Draw(image)
+    if frame:
+        draw.rectangle((32, 22, 1088, 218), fill=(20, 28, 39))
+        draw.rectangle((40, 194, 1080, 200), fill=(240, 50, 40))
+    draw.rectangle((40, 30, 1080, 193), fill=(252, 245, 224))
+    draw.text((90, 60), "うん遊ばないよ", font=font, fill=(240, 50, 40))
+    return np.asarray(image)
+
+
+def test_frame_around_a_plate_is_measured_and_a_one_side_underline_is_not_the_frame() -> None:
+    from telopscope.plate import find_plate
+
+    plate = find_plate(_framed_plate(frame=True))
+    assert plate is not None and abs(plate["border_width"] - 8) <= 1, "背景プレートの外の紺の枠を測らなかった（枠の幅が 0）"
+    got, want = (to_lab(np.array([[[int(c[i:i + 2], 16) for i in (1, 3, 5)]]], np.uint8))[0, 0] for c in (plate["border_color"], "#141C27"))
+    assert np.linalg.norm(got - want) < 8, "下の辺の赤い下線を枠の色と取った"
+    assert abs(plate["x"] - 32) <= 2 and abs(plate["w"] - 1057) <= 3, "枠の分だけ板の外形を広げなかった"
+    bare = find_plate(_framed_plate(frame=False))
+    assert bare is not None and bare["border_width"] == 0, "前提: 枠の無い板の外の模様を枠と取った"
