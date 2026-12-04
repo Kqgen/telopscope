@@ -62,12 +62,12 @@ def analyze(img: np.ndarray, text: str | None = None, top: int = 1,
         out["cut"] = _cut_edges(out["_telop_mask"])
         return out
     report(5, msg("layers"))
-    cands = decompose_candidates(img, top=top)
+    ground = _plate_ground(img) if on_plate else None
+    cands = decompose_candidates(img, top=top, ground=ground)
     # 全候補のテロップ範囲を合わせた共通領域で比べる。片方しか説明していない部分は誤差になる
     region = np.zeros(img.shape[:2], bool)
     for d in cands:
         region |= ndi.binary_dilation(d.labels >= 0, iterations=4)
-    ground = _plate_ground(img) if on_plate else None
     trials = []
     report(10, msg("fit"))
     for index, d in enumerate(cands):

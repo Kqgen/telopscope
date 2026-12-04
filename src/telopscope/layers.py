@@ -1331,6 +1331,10 @@ def _word_fills(i, fill, runs, lbl, cand, dist):
         text = np.logical_or.reduce([fill] + list(found.values()))
         outside = (ndi.distance_transform_edt(~text) > runs[-1][2] + WORD_RING) & (lbl >= 0)
         found = {j: m for j, m in found.items() if (outside & _STATE.similar[j][np.maximum(lbl, 0)]).sum() <= m.sum()}
+    return _merge_similar(found), joined
+
+
+def _merge_similar(found):
     words = []
     for j in sorted(found, key=lambda k: -int(found[k].sum())):
         same = next((w for w in words if _STATE.similar[w[0]][j]), None)
@@ -1338,7 +1342,67 @@ def _word_fills(i, fill, runs, lbl, cand, dist):
             words.append([j, found[j]])
         else:
             same[1] = same[1] | found[j]
-    return [tuple(w) for w in words], joined
+    return [tuple(w) for w in words]
+
+
+PLATE_GROUND_DE = 25.0
+PLATE_FILL_MEMBER = 0.05
+PLATE_WORD_GROUND = 0.8
+PLATE_WORD_LINE = 0.9
+
+
+def _line_spans(fill):
+    cc, n = ndi.label(fill)
+    if not n:
+        return []
+    sizes = ndi.sum(fill, cc, range(1, n + 1))
+    body = OFF_LINE_BODY * np.median(sizes)
+    spans = sorted((sl[0].start, sl[0].stop) for size, sl in zip(sizes, ndi.find_objects(cc)) if size >= body)
+    lines = []
+    for a, b in spans:
+        if lines and a < lines[-1][1]:
+            lines[-1][1] = max(lines[-1][1], b)
+        else:
+            lines.append([a, b])
+    return lines
+
+
+def _on_line(piece, lines):
+    ys = np.nonzero(piece.any(axis=1))[0]
+    return any(((ys >= a) & (ys < b)).mean() >= PLATE_WORD_LINE for a, b in lines)
+
+
+def _plate_words(i, fill, lbl, cand, ground_modes):
+    safe = np.maximum(lbl, 0)
+    ground_modes = np.pad(ground_modes, (0, len(_STATE.similar) - len(ground_modes)))
+    present = np.bincount(lbl[fill & (lbl >= 0)], minlength=len(ground_modes))
+    members = present >= PLATE_FILL_MEMBER * max(int(fill.sum()), 1)
+    members[i] = True
+    taken = ground_modes | _STATE.similar[members].any(axis=0)
+    ground = (lbl >= 0) & ground_modes[safe]
+    holes = ndi.binary_fill_holes(fill) & ~fill
+    lines = _line_spans(fill)
+    stroke = _stroke(fill)
+    need = max(30, int(WORD_MIN_SHARE * fill.sum()))
+    found = {}
+    for j in np.nonzero(~taken)[0]:
+        cc, n = ndi.label(cand & (lbl == j))
+        if not n:
+            continue
+        sizes = np.bincount(cc.ravel())
+        pieces, big = [], False
+        for c in np.nonzero(sizes[1:] >= WORD_MIN_PX)[0] + 1:
+            piece = cc == c
+            if (piece & holes).sum() >= WORD_IN_HOLES * sizes[c] or not _on_line(piece, lines):
+                continue
+            ring = ndi.binary_dilation(piece, iterations=WORD_RING) & ~piece & (lbl >= 0) & ~_STATE.similar[j][safe]
+            if not ring.any() or ground[ring].mean() < PLATE_WORD_GROUND:
+                continue
+            pieces.append(piece)
+            big = big or (sizes[c] >= need and WORD_STROKE[0] * stroke <= _stroke(piece) <= WORD_STROKE[1] * stroke)
+        if big:
+            found[j] = np.logical_or.reduce(pieces)
+    return _merge_similar(found)
 
 
 def _with_words(i, fill, words):
@@ -1445,7 +1509,7 @@ def _drop_off_line(fill):
     return fill if kept.sum() < (1 - POCKET_MAX_DROP) * fill.sum() else kept
 
 
-def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7, max_dist=60) -> list:
+def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7, max_dist=60, ground=None) -> list:
     """塗りの候補ごとの層分解を、縁らしさの得点が高い順に top 個返す。最終判断は描き直しの誤差で行う。"""
     lab = to_lab(rgb)
     modes = find_flat_modes(lab)
@@ -1454,6 +1518,9 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
     lbl = _label_modes(lab, modes, assign_de)
     centers = np.stack([m.lab for m in modes])
     _STATE.similar = np.linalg.norm(centers[:, None] - centers[None], axis=2) < 25
+    ground_modes = None if ground is None else np.linalg.norm(centers - np.asarray(ground), axis=1) < PLATE_GROUND_DE
+    if ground_modes is not None and not ground_modes.any():
+        ground_modes = None
     H, W = lbl.shape
     edge = np.zeros((H, W), bool)
     edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
@@ -1619,7 +1686,10 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
         bordered = _drop_off_line(_drop_unbordered(fill, runs, lbl))
         if bordered.sum() < fill.sum():
             fill, dist = bordered, ndi.distance_transform_edt(~bordered)
-        words, joined = _word_fills(t[1], fill, runs, lbl, cand, dist)
+        if runs or ground_modes is None:
+            words, joined = _word_fills(t[1], fill, runs, lbl, cand, dist)
+        else:
+            words, joined = _plate_words(t[1], fill, lbl, cand, ground_modes), np.zeros(fill.shape, bool)
         best_i = t[1]
         if joined.any():
             fill = fill | joined

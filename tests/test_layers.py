@@ -1489,3 +1489,50 @@ def test_frame_around_a_plate_is_measured_and_a_one_side_underline_is_not_the_fr
     assert abs(plate["x"] - 32) <= 2 and abs(plate["w"] - 1057) <= 3, "枠の分だけ板の外形を広げなかった"
     bare = find_plate(_framed_plate(frame=False))
     assert bare is not None and bare["border_width"] == 0, "前提: 枠の無い板の外の模様を枠と取った"
+
+PLATE_CREAM = (252, 245, 224)
+WORD_NAVY = (31, 38, 46)
+FILL_RED = (252, 51, 39)
+ICON_BLUE = (165, 182, 241)
+
+def _two_colour_words_on_a_plate() -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    font = ImageFont.truetype(str(FONTS / "BIZUDPGothic-Bold.ttf"), 96)
+    image = Image.new("RGB", (1000, 160), PLATE_CREAM)
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((14, 8, 144, 150), outline=ICON_BLUE, width=12)
+    x = 170
+    for text, color in (("うん", WORD_NAVY), ("遊ばない", FILL_RED), ("よ", WORD_NAVY)):
+        draw.text((x, 20), text, font=font, fill=color)
+        x += int(draw.textlength(text, font=font)) + 12
+    draw.rectangle((170, 134, x - 12, 139), fill=WORD_NAVY)
+    rgb = np.asarray(image)
+    near = {name: np.linalg.norm(rgb.astype(int) - np.array(color), axis=2) < 20
+            for name, color in (("navy", WORD_NAVY), ("red", FILL_RED), ("icon", ICON_BLUE))}
+    underline = np.zeros(rgb.shape[:2], bool)
+    underline[134:140, 170:x - 12] = True
+    return rgb, {"navy": near["navy"] & ~underline, "red": near["red"], "icon": near["icon"], "underline": underline}
+
+def test_words_of_another_colour_on_a_plate_join_the_fill_but_the_icon_and_underline_do_not() -> None:
+    from telopscope.pipeline import _plate_ground
+
+    rgb, px = _two_colour_words_on_a_plate()
+    ground = _plate_ground(rgb)
+    assert ground is not None, "前提: 板の地が一色に読める"
+    dec = max(decompose_candidates(rgb, top=3, ground=ground), key=lambda d: (d.labels == len(d.modes) - 1)[px["red"]].mean())
+    fill = dec.labels == len(dec.modes) - 1
+    colors = [dec.modes[-1].rgb] + [mode.rgb for mode, _ in (dec.words or [])]
+    assert len(colors) == 2, f"塗りと語で 赤・紺 の 2 色のはず: {[c.astype(int).tolist() for c in colors]}"
+    assert any(np.abs(c - np.array(WORD_NAVY)).max() < 25 for c in colors), "紺の「うん」「よ」を語の色に取っていない"
+    assert any(np.abs(c - np.array(FILL_RED)).max() < 25 for c in colors)
+    assert fill[px["navy"]].mean() > 0.9, "紺の字が塗りの形から落ちた"
+    assert fill[px["red"]].mean() > 0.9
+    assert fill[px["icon"]].mean() < 0.05, "行より背の高いアイコンの丸を語に取った"
+    assert fill[px["underline"]].mean() < 0.05, "行の外の下線を語に取った"
+
+def test_plate_words_take_colours_added_after_the_ground_was_marked() -> None:
+    from telopscope import layers as layers_module
+    layers_module._STATE.similar = np.eye(3, dtype=bool)
+    lbl = np.zeros((40, 60), np.int32)
+    lbl[10:30, 10:50] = 1
+    fill = lbl == 1
+    assert layers_module._plate_words(1, fill, lbl, fill, np.array([True, False])) == []
