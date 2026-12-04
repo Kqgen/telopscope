@@ -334,13 +334,23 @@ def test_pattern_below_a_row_passes_the_gain_line_but_is_not_taken_as_an_effect(
     assert effects.choose_effect(pool) is None
 
 
-def test_the_next_row_below_passes_the_gain_line_but_is_not_taken_as_an_effect() -> None:
-    pool = _row_candidates(next_row_below(), {
-        "glow": {"kind": "glow", "p": [19.54, 2.09, 1.0, 0.364, 0.423, 0.477]},
-        "extrude": {"kind": "extrude", "p": [83.8, 22.5, 0.318, 0.382, 0.438, 0.453, 0.504, 0.553]},
-    })
+NEXT_ROW_EFFECTS = {
+    "glow": {"kind": "glow", "p": [19.54, 2.09, 1.0, 0.364, 0.423, 0.477]},
+    "extrude": {"kind": "extrude", "p": [83.8, 22.5, 0.318, 0.382, 0.438, 0.453, 0.504, 0.553]},
+}
+
+
+def test_the_next_row_below_passes_the_gain_line_but_is_not_taken_as_an_effect(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fit_module, "neighbor_telop", lambda img, dec: np.zeros(dec.labels.shape, bool))
+    pool = _row_candidates(next_row_below(), NEXT_ROW_EFFECTS)
     assert all(c["gain"] >= effects.MIN_GAIN for c in pool), pool
     assert all(c["contrast"] < effects.MIN_CONTRAST for c in pool), pool
+    assert effects.choose_effect(pool) is None
+
+
+def test_the_next_row_below_cut_at_the_edge_gives_no_gain_once_it_is_left_out() -> None:
+    pool = _row_candidates(next_row_below(), NEXT_ROW_EFFECTS)
+    assert all(c["gain"] < effects.MIN_GAIN for c in pool), pool
     assert effects.choose_effect(pool) is None
 
 
@@ -704,3 +714,118 @@ def test_table_of_shifted_layers_carries_each_offset_and_a_zero_width_copy(name:
     assert all(result[key] is None for key in case["absent"]), {key: result[key] for key in case["absent"]}
     stolen = [key for key in ("shadow", "extrude", "glow") if result[key] and _is(result[key]["color"], color)]
     assert not stolen, {key: result[key] for key in stolen}
+
+
+
+
+SKY, SNOW = (110, 185, 250), (250, 252, 254)
+RED_ROW = ((15, SKY), (8, SNOW), (0, (235, 40, 40)))
+RED_TEXT, NEXT_TEXT = "ちゃんと遊ばない", "こんなのいいよ"
+CUT = 235
+
+
+def _wood(base: tuple = (75, 62, 50)) -> np.ndarray:
+    yy, xx = np.indices((H, W))
+    grain = 0.5 + 0.5 * np.sin((xx * 0.9 + yy * 2.4) / 9.0 + 2.0 * np.sin(xx / 57.0))
+    out = np.stack([base[0] + 25 * grain, base[1] + 22 * grain, base[2] + 20 * grain], -1).astype(np.float32)
+    return np.clip(out + np.random.default_rng(8).normal(0, 4, out.shape), 0, 255)
+
+
+def _red_row(out: np.ndarray, text: str, dy: int, layers: tuple = RED_ROW) -> np.ndarray:
+    for stroke, color in layers:
+        out = _over(out, _mask(text, 100, stroke, 0, dy), color)
+    return out
+
+
+def shadow_over_cut_next_row() -> np.ndarray:
+    out = _over(_wood(), _mask(RED_TEXT, 100, 15, 0, -60 + 9) * 0.5, (0, 0, 0))
+    out = _red_row(out, RED_TEXT, -60)
+    return _red_row(out, NEXT_TEXT, 70)[:CUT]
+
+
+@slow
+def test_a_black_shadow_straight_below_is_read_as_black_when_the_next_row_is_cut_at_the_edge() -> None:
+    from telopscope.layers import to_lab
+
+    result = _analyze(shadow_over_cut_next_row())
+    shadow = result["shadow"]
+    assert shadow is not None, result
+    color = np.array([int(shadow["color"][i:i + 2], 16) for i in (1, 3, 5)], np.uint8).reshape(1, 1, 3)
+    assert float(to_lab(color)[0, 0, 0]) < 10, f"次の行の縁の色で背景を描き直すと、影が不透明な灰色になる: {shadow}"
+    assert abs(shadow["dx"]) <= 1.5 and abs(shadow["dy"] - 9) <= 1.5 and shadow["blur"] <= 2.5, shadow
+    assert shadow["opacity"] <= 0.7, shadow
+    assert result["glow"] is None and result["extrude"] is None, result
+
+
+def edge_things_that_are_not_a_next_row() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    out = _wood()
+    yy, xx = np.indices((H, W))
+    sheet = (xx < 140) & (yy > CUT - 70)
+    out[sheet] = SKY
+    out[(xx < 135) & (yy > CUT - 65)] = (238, 236, 228)
+    braid = np.zeros((H, W), bool)
+    for i, color in enumerate((SKY, SNOW, SKY, SNOW)):
+        right = W - 10 - i * 10
+        band = (xx >= right - 6) & (xx < right) & (yy > CUT - 110)
+        out[band] = color
+        braid |= band
+    out = _red_row(out, RED_TEXT, -60)
+    return np.clip(out, 0, 255).astype(np.uint8)[:CUT], sheet[:CUT], braid[:CUT]
+
+
+def test_a_thick_pale_sheet_and_a_braid_at_the_edge_are_not_taken_as_the_next_row() -> None:
+    from telopscope.layers import decompose_candidates
+
+    picture, sheet, braid = edge_things_that_are_not_a_next_row()
+    dec = decompose_candidates(picture, top=1)[0]
+    assert len(dec.modes) == 3, [m.rgb.astype(int).tolist() for m in dec.modes]
+    found = fit_module.neighbor_telop(picture, dec)
+    assert not (found & sheet).any(), f"縁の色に近い太い面は次の行の縁より太いので次の行でない: {int((found & sheet).sum())} px"
+    assert not (found & braid).any(), f"水色と白が入れ子でない帯は次の行の縁でない: {int((found & braid).sum())} px"
+    assert not found.any(), int(found.sum())
+
+
+INK_ROW = ((9, (17, 17, 17)), (0, (254, 254, 254)))
+GRAY_ROW = ((15, (169, 185, 192)), (8, (248, 251, 252)), (0, (28, 25, 24)))
+
+
+def dark_patches_by_a_one_border_row() -> tuple[np.ndarray, np.ndarray]:
+    out = _wood()
+    yy, xx = np.indices((H, W))
+    patches = (xx >= 500) & (xx < 540) & (yy < 8)
+    for left in (120, 430, 700):
+        patches |= (xx >= left) & (xx < left + 60) & (yy >= CUT - 8)
+    out[patches] = (20, 19, 18)
+    out = _red_row(out, RED_TEXT, -60, INK_ROW)
+    return np.clip(out, 0, 255).astype(np.uint8)[:CUT], patches[:CUT]
+
+
+def test_dark_patches_at_the_edge_are_not_taken_as_the_next_row_of_a_one_border_row() -> None:
+    from telopscope.layers import decompose_candidates
+
+    picture, patches = dark_patches_by_a_one_border_row()
+    dec = decompose_candidates(picture, top=1)[0]
+    assert len(dec.modes) == 2, [m.rgb.astype(int).tolist() for m in dec.modes]
+    found = fit_module.neighbor_telop(picture, dec)
+    assert not found.any(), f"縁が 1 色だと、次の行の縁と同じ色の背景を見分けられない: {int((found & patches).sum())} px / {int(found.sum())} px"
+
+
+def white_thing_with_a_thin_gray_fringe() -> tuple[np.ndarray, np.ndarray]:
+    out = _wood()
+    yy, xx = np.indices((H, W))
+    fringe = (xx >= W - 10) & (yy >= CUT - 22)
+    thing = (xx >= W - 8) & (yy >= CUT - 20)
+    out[fringe] = GRAY_ROW[0][1]
+    out[thing] = (250, 240, 240)
+    out = _red_row(out, RED_TEXT, -60, GRAY_ROW)
+    return np.clip(out, 0, 255).astype(np.uint8)[:CUT], fringe[:CUT]
+
+
+def test_a_white_thing_with_a_thin_gray_fringe_at_the_edge_is_not_taken_as_the_next_row() -> None:
+    from telopscope.layers import decompose_candidates
+
+    picture, fringe = white_thing_with_a_thin_gray_fringe()
+    dec = decompose_candidates(picture, top=1)[0]
+    assert len(dec.modes) == 3, [m.rgb.astype(int).tolist() for m in dec.modes]
+    found = fit_module.neighbor_telop(picture, dec)
+    assert not found.any(), f"にじみのような細い帯は次の行の縁より細いので次の行の縁でない: {int((found & fringe).sum())} px / {int(found.sum())} px"

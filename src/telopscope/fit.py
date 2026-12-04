@@ -308,9 +308,69 @@ def fill_alpha(img: np.ndarray, dec: LayerDecomposition) -> np.ndarray:
 
 
 BG_MARGIN = 22
+NEIGHBOR_DE = 20.0
+NEIGHBOR_GAP = 3
+NEIGHBOR_MIN_PX = 30
+NEIGHBOR_PAD = 3
+NEIGHBOR_RIM = 3
+NEIGHBOR_RIM_SHARE = 0.7
+NEIGHBOR_THICK = 1.5
+NEIGHBOR_THIN = 0.35
+NEIGHBOR_NEST_SHARE = 0.15
 RIM_MARGIN_PAD = 4
 ANCHOR_TOL = 0.5
 ANCHOR_BLUR = 2.5
+
+
+def neighbor_telop(img, dec) -> np.ndarray:
+    telop = dec.labels >= 0
+    far = ndi.distance_transform_edt(~telop) > NEIGHBOR_GAP
+    lab = to_lab(img)
+    edge = np.zeros(telop.shape, bool)
+    edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
+    keep = np.zeros(telop.shape, bool)
+    kinds = np.full(telop.shape, -1, np.int32)
+    for k, mode in enumerate(dec.modes[:-1]):
+        own = float(ndi.distance_transform_edt(dec.labels == k).max())
+        ring = np.linalg.norm(lab - np.asarray(mode.lab, np.float32), axis=2) < NEIGHBOR_DE
+        cc, n = ndi.label(ring & far)
+        if not n:
+            continue
+        sizes = np.bincount(cc.ravel())
+        depth = ndi.maximum(ndi.distance_transform_edt(cc > 0), cc, np.arange(n + 1))
+        ids = np.unique(cc[edge])
+        ids = ids[(ids > 0) & (sizes[ids] >= NEIGHBOR_MIN_PX) & (depth[ids] >= NEIGHBOR_THIN * own) & (depth[ids] <= NEIGHBOR_THICK * own + 1)]
+        piece = np.isin(cc, ids)
+        keep |= piece
+        kinds[piece] = k
+    if not keep.any():
+        return keep
+    group, g = ndi.label(ndi.binary_dilation(keep, iterations=NEIGHBOR_PAD))
+    for c in range(1, g + 1):
+        here = (group == c) & keep
+        if len(np.unique(kinds[here])) < 2 or not _nested_band(here & (kinds == 1), kinds == 0, far):
+            keep &= ~here
+    if not keep.any():
+        return keep
+    inner, n = ndi.label(far & ~keep)
+    for c in range(1, n + 1):
+        piece = inner == c
+        rim = ndi.binary_dilation(piece, iterations=NEIGHBOR_RIM) & ~piece
+        if rim.any() and (rim & keep).sum() >= NEIGHBOR_RIM_SHARE * rim.sum():
+            keep |= piece
+    return ndi.binary_dilation(keep, iterations=NEIGHBOR_PAD) & far
+
+
+def _nested_band(inner, outer, far) -> bool:
+    cc, n = ndi.label(inner)
+    for c in range(1, n + 1):
+        piece = cc == c
+        if piece.sum() < NEIGHBOR_MIN_PX:
+            continue
+        rim = ndi.binary_dilation(piece, iterations=2) & ~piece & far
+        if rim.any() and (rim & outer).sum() >= NEIGHBOR_NEST_SHARE * rim.sum():
+            return True
+    return False
 
 
 def bg_margin(rim_excess, base=BG_MARGIN) -> int:
@@ -378,8 +438,9 @@ class Model:
         # 背景は2通り持つ。tight: テロップに隠れた所だけ推定し、外は観測そのまま(層の当てはめ用)
         # wide: 影が落ちうる範囲まで推定し直す(影の当てはめ用)
         self.img8 = img
+        self.neighbor = neighbor_telop(img, dec)
         self.wide_mask = mask
-        self.bg_wide = cv2.inpaint(img, mask.astype(np.uint8), 7, cv2.INPAINT_TELEA).astype(np.float32) / 255.0
+        self.bg_wide = cv2.inpaint(img, (mask | self.neighbor).astype(np.uint8), 7, cv2.INPAINT_TELEA).astype(np.float32) / 255.0
         tight = ndi.binary_dilation(telop | hole, iterations=3)
         if self.region is not None:
             tight |= self.region
@@ -404,7 +465,7 @@ class Model:
         keep = ndi.binary_dilation(drawn, iterations=3) | ndi.binary_dilation(self.effect_alpha(widths, eff) > EFFECT_BG_MIN, iterations=EFFECT_BG_PAD)
         if self.region is not None:
             keep |= self.region
-        mask = self.wide_mask & keep
+        mask = (self.wide_mask & keep) | self.neighbor
         self.bg_wide = cv2.inpaint(self.img8, mask.astype(np.uint8), 7, cv2.INPAINT_TELEA).astype(np.float32) / 255.0
 
     def paint_fill(self):
@@ -455,7 +516,7 @@ class Model:
                     roi_wide |= self.region
                 self._roi_wide = roi_wide
         self.bg = self.bg_wide if wide else self.bg_tight
-        self.roi = roi_wide if wide else self.roi_tight
+        self.roi = roi_wide & ~self.neighbor if wide else self.roi_tight
 
     _gpu = None
     _gpu_decided = False
@@ -590,7 +651,7 @@ class Model:
 
     def loss_on(self, mask, widths, shadow=None):
         pred, _ = self.render(widths, shadow)
-        r = (pred - self.img)[mask]
+        r = (pred - self.img)[mask & ~self.neighbor]
         return float((r * r).mean()) if r.size else 0.0
 
     def effect(self, widths, eff):
