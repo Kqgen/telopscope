@@ -187,6 +187,10 @@ def merge_same_color(widths, colors, max_de=10.0, offsets=None):
 
     層分解で同じ縁が2つに割れても、描き直しで色を解き直すと同じ色に揃うので、ここで見分けられる。
     """
+    return [_border_record(float(w), c, o) for w, c, o in merged_layers(widths, colors, max_de, offsets)]
+
+
+def merged_layers(widths, colors, max_de=10.0, offsets=None):
     offsets = list(offsets) if offsets is not None else [None] * len(widths)
     out = []
     for w, c, o in zip(widths, colors, offsets):
@@ -196,7 +200,14 @@ def merge_same_color(widths, colors, max_de=10.0, offsets=None):
             out[-1] = (pw + w, pc if pw >= w else c, po if pw >= w else o)
         else:
             out.append((float(w), c, o))
-    return [_border_record(float(w), c, o) for w, c, o in out]
+    return out
+
+
+def border_records(widths, colors, offsets, layer_colors, specs, joins=None):
+    merged = merged_layers(widths, colors, offsets=offsets)
+    borders = [_border_record(float(w), c, o) for w, c, o in merged]
+    attach_border_specs(borders, [c for _, c, _ in merged], layer_colors, specs, joins)
+    return borders
 
 
 def attach_border_specs(borders, kept_colors, layer_colors, specs, joins=None):
@@ -1157,8 +1168,7 @@ def fit(img: np.ndarray, dec: LayerDecomposition, max_shadow=30, region=None, pr
     final = m.loss(widths, shadow)
     offsets = list(m.dec.offsets) if m.dec.offsets is not None else [None] * nb
     kept_w, kept_c, kept_o = drop_thin_layers(widths, flat[:-1], offsets, flat[-1], outside_color(m))
-    borders = merge_same_color(kept_w, kept_c, offsets=kept_o)
-    attach_border_specs(borders, kept_c, flat[:-1], specs[:-1], joins)
+    borders = border_records(kept_w, kept_c, kept_o, flat[:-1], specs[:-1], joins)
     fill = glossed_fill or relief_fill or specs[-1]
     return FitResult(
         fill=fill,

@@ -117,6 +117,22 @@ def test_a_gold_border_keeps_its_gradient_when_a_thin_layer_next_to_it_is_droppe
     assert [b["color"] for b in borders] == [gold], "幅 0 の層を除いた後も、残った縁に金のグラデを付ける"
 
 
+def test_a_gold_border_split_in_two_layers_keeps_the_gradient_of_the_wider_one_when_merged() -> None:
+    from telopscope import fit
+
+    layer_colors = [np.array([0.1, 0.04, 0.0]), np.array([0.85, 0.66, 0.3]), np.array([0.87, 0.7, 0.33]),
+                    np.array([0.9, 0.07, 0.1])]
+    gold = {"gradient": {"colors": ["#FDEEA6", "#D9A036", "#8B5C14", "#EFC65A"], "angle": 90.0,
+                         "stops": [0.0, 0.42, 0.54, 1.0]}}
+    rim = {"gradient": {"colors": ["#FFF093", "#E09F41", "#F1B256"], "angle": 90.0, "stops": [0.0, 0.5, 1.0]}}
+    specs = ["#1B0A00", gold, rim, "#E4121B"]
+    kept_w, kept_c, kept_o = fit.drop_thin_layers([5.9, 6.5, 2.5], layer_colors[:3], [None] * 3, layer_colors[3],
+                                                  np.zeros(3))
+    borders = fit.border_records(kept_w, kept_c, kept_o, layer_colors[:3], specs[:3])
+    assert [b["color"] for b in borders] == ["#1B0A00", gold], "同じ金の 2 層を 1 本の縁にまとめても、幅の広い層の金のグラデを付ける"
+    assert [b["width"] for b in borders] == [5.9, 9.0]
+
+
 def test_a_small_speck_of_the_bright_band_color_is_not_added_to_the_fill(monkeypatch) -> None:
     from scipy import ndimage as ndi
 
