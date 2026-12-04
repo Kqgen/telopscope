@@ -1002,6 +1002,20 @@ def _lost_rim(before, runs, lab, fill, modes, grad, max_dist):
     return None, None
 
 
+def _one_sided_tail(before, runs, lab, fill, modes, max_dist):
+    if not runs:
+        return runs, None
+    k, start, end = runs[-1][:3]
+    pieces = [b for b in before if b[1] >= start and b[2] <= end]
+    if len(pieces) < 2:
+        return runs, None
+    tail = pieces[-1]
+    got = rim.ring_split(rim.sector_ends(lab, fill, modes[tail[0]].lab, tail[1], min(max_dist, RIM_SCAN_DIST)), tail[1])
+    if got is None or got["excess"] is None or got["width"] >= RIM_MIN_WIDTH:
+        return runs, None
+    return runs[:-1] + [[k, start, tail[1], *runs[-1][3:]]], got["excess"]
+
+
 def _near_mode(modes, lab, assign_de):
     de = np.linalg.norm(np.stack([m.lab for m in modes]) - np.asarray(lab, np.float32), axis=1)
     k = int(de.argmin())
@@ -1588,21 +1602,24 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
             out.append(_build_shifted(modes, t[1], t[2], t[4], shifted))
             continue
         rim_run, rim_excess = _lost_rim(t[7], t[5], lab, t[2], modes, grad, max_dist)
+        runs = t[5]
+        if rim_run is None and rim_excess is None:
+            runs, rim_excess = _one_sided_tail(t[7], runs, lab, t[2], modes, max_dist)
         if _DEBUG:
             print("rim", t[1], rim_run, rim_excess)
         fill = t[2]
         dist = t[3]
-        if len(t[5]) >= 2:
-            open_fill = _drop_pockets(fill, t[5], lbl)
+        if len(runs) >= 2:
+            open_fill = _drop_pockets(fill, runs, lbl)
             if open_fill.sum() < fill.sum():
                 fill, dist = open_fill, ndi.distance_transform_edt(~open_fill)
-        if not t[5]:
+        if not runs:
             fill = fill | _rescue_dropped(t[9], fill, grad)
             fill = fill | _rescue_cut_pieces(fill, lbl, np.nonzero(_STATE.similar[t[1]])[0], edge, grad)
-        bordered = _drop_off_line(_drop_unbordered(fill, t[5], lbl))
+        bordered = _drop_off_line(_drop_unbordered(fill, runs, lbl))
         if bordered.sum() < fill.sum():
             fill, dist = bordered, ndi.distance_transform_edt(~bordered)
-        words, joined = _word_fills(t[1], fill, t[5], lbl, cand, dist)
+        words, joined = _word_fills(t[1], fill, runs, lbl, cand, dist)
         best_i = t[1]
         if joined.any():
             fill = fill | joined
@@ -1610,7 +1627,7 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
         if words:
             best_i, fill, words = _with_words(t[1], fill, words)
             dist = ndi.distance_transform_edt(~fill)
-        out.append(_build(modes, lbl, best_i, fill, dist, t[4], t[5], rim_run=rim_run, rim_excess=rim_excess,
+        out.append(_build(modes, lbl, best_i, fill, dist, t[4], runs, rim_run=rim_run, rim_excess=rim_excess,
                           words=[(modes[j], piece) for j, piece in words] or None, soft_reach=t[11]))
     return out
 

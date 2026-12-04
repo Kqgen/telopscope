@@ -1422,3 +1422,44 @@ def test_background_is_repainted_out_to_a_dropped_soft_band_only_when_the_band_i
     glow = [[0, 0, 5], [3, 6, 8], [2, 13, 17]]
     assert layers_module._soft_reach(glow, glow[:1], modes) is None, "落とした色の付いた光彩の幅まで背景を塗り直し、隣の行の字を消した"
     assert layers_module._soft_reach(dark, dark, modes) is None, "前提: 何も落としていなければ塗り直しは広げない"
+
+
+def _disc_with_outer_band(extruded: bool):
+    from scipy import ndimage as ndi
+
+    from telopscope import layers as layers_module
+
+    yy, xx = np.indices((200, 200))
+    fill = np.hypot(yy - 90, xx - 90) <= 40
+    dist = ndi.distance_transform_edt(~fill)
+    ring = (dist > 0) & (dist <= 6)
+    if extruded:
+        body = fill | ring
+        band = np.zeros_like(fill)
+        for k in range(1, 11):
+            band |= np.roll(np.roll(body, k, 0), k, 1)
+        band &= ~body
+    else:
+        band = (dist > 6) & (dist <= 16)
+    colors = [(240, 200, 90), (58, 34, 8), (90, 58, 14), (120, 120, 120)]
+    img = np.zeros((200, 200, 3), np.uint8)
+    img[...] = colors[3]
+    img[band] = colors[2]
+    img[ring] = colors[1]
+    img[fill] = colors[0]
+    modes = [layers_module.Mode(lab=to_lab(np.asarray(c, np.uint8).reshape(1, 1, 3))[0, 0], rgb=np.asarray(c, np.float32), count=100)
+             for c in colors]
+    return layers_module, to_lab(img), fill, modes
+
+
+def test_a_band_that_sticks_out_only_on_one_side_is_cut_off_the_outer_border_as_its_excess() -> None:
+    layers_module, lab, fill, modes = _disc_with_outer_band(extruded=True)
+    runs, excess = layers_module._one_sided_tail([[1, 0, 6], [2, 6, 16]], [[1, 0, 16]], lab, fill, modes, 60)
+    assert runs == [[1, 0, 6]], "片側にだけ伸びる押し出しの色まで縁の幅に入れた（6px の縁を 16px と読んだ）"
+    assert excess is not None and excess[0] > 3 and excess[1] > 3, "押し出しの向き（右下）を縁の外へのずれとして渡さなかった"
+
+
+def test_a_second_band_all_around_stays_in_the_outer_border() -> None:
+    layers_module, lab, fill, modes = _disc_with_outer_band(extruded=False)
+    runs, excess = layers_module._one_sided_tail([[1, 0, 6], [2, 6, 16]], [[1, 0, 16]], lab, fill, modes, 60)
+    assert runs == [[1, 0, 16]] and excess is None, "全周にある 2 色目の帯を縁から外した"
