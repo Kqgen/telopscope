@@ -513,18 +513,26 @@ def _thickness(mask):
     return float(np.percentile(ndi.distance_transform_edt(mask)[mask], 90)) if mask.any() else 0.0
 
 
-def _prefer_enclosed_fill(scored):
+def _far_ground(fill, lbl):
+    far = ~ndi.binary_dilation(ndi.binary_fill_holes(fill), iterations=RIM_SCAN_DIST) & (lbl >= 0)
+    return int(np.bincount(lbl[far]).argmax()) if far.any() else None
+
+
+def _prefer_enclosed_fill(scored, lbl):
     if len(scored) < 2:
         return scored
     fill = scored[0][2]
     if fill.sum() < 30:
         return scored
+    ground = _far_ground(fill, lbl)
     cc, n = ndi.label(fill)
     holes = [(ndi.binary_fill_holes(cc == c) & (cc != c)) for c in range(1, n + 1)]
     thin = _thickness(fill)
     for j, cand in enumerate(scored[1:], start=1):
         inner = cand[2]
         if inner.sum() < 30 or thin > ENCLOSED_THICKNESS * _thickness(inner):
+            continue
+        if ground is not None and _STATE.similar[cand[1], ground]:
             continue
         ringed, hole_area = 0, 0
         for c, hole in enumerate(holes, start=1):
@@ -1242,6 +1250,12 @@ def _gradient_group(i, fill, links, lbl, cand, flat):
     return sorted(members), region
 
 
+def _apart_px(fill, base):
+    cc, _ = ndi.label(fill)
+    ids = np.unique(cc[base & fill])
+    return int((fill & ~base & ~np.isin(cc, ids[ids > 0])).sum())
+
+
 def _adds_only_apart(fill, base):
     """グラデの塗り fill が、似た色だけの塗り base に足した画素の多くが base の塊につながらない(離れた塊を足しただけ)か。
     本物のグラデは字の中の別の色を足すので、足した画素は似た色の塗りと同じ塊になる。黒い字の白い縁が行の間で
@@ -1560,7 +1574,7 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
         gloss = _gloss_group(i, plain_fill, lbl, cand) if len(group) <= len(plain) else None
         if gloss is not None:
             group, group_fill = gloss
-        # 似た色だけの塗り(今までの形)と、グラデの色の山をまとめた塗りの 2 通りを候補にする。グラデの方は縁が残る時だけ
+        # 似た色だけの塗り(今までの形)と、グラデの色の山をまとめた塗りの 2 通りを候補にする。グラデの方は縁が残る時と、縁が無くても塗りの外に背景が残り、似た色だけの塗りから離れた塊を足さない時だけ
         # (縁の無い字では、背景のなめらかな色の移りをたどって背景を塗りにしてしまう)
         plain_kept = None
         plain_sharp = set()
@@ -1645,7 +1659,9 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
             if _DEBUG:
                 print("try", i, lab_to_rgb(modes[i].lab).astype(int), "ring", ring_px, "sharp", sharp_px, "fillpx", int(fill.sum()), "runs", runs)
             if gradient and not runs:
-                continue
+                if not before or (plain_kept is not None and _apart_px(fill, plain_kept) >= 30):
+                    continue
+                before = []
             if runs:
                 fill = fill | _cut_own_fills(fill, dist, lbl, edge, sorted(set(members) - {r[0] for r in runs}), runs[0][0])
             runs = [[wide.get((r[0], r[1]), r[0])] + list(r[1:]) for r in runs] if not shifted else runs
@@ -1659,7 +1675,7 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
     scored.sort(key=lambda t: t[0], reverse=True)
     scored = _prefer_pure_fill(scored, modes, lbl=lbl)
     scored = _prefer_unsplit_fill(scored, modes)
-    scored = _prefer_enclosed_fill(scored)
+    scored = _prefer_enclosed_fill(scored, lbl)
     scored = _prefer_holed_fill(scored)
     scored = _prefer_gradient_of_seed(scored)
     out = []

@@ -2,6 +2,7 @@
 """telopscope の層分解（当てはめの前の段）だけを見る軽い試験。精度の全体は test_truth.py が見る。"""
 from __future__ import annotations
 
+import io
 import os
 import unicodedata
 from pathlib import Path
@@ -1536,3 +1537,75 @@ def test_plate_words_take_colours_added_after_the_ground_was_marked() -> None:
     lbl[10:30, 10:50] = 1
     fill = lbl == 1
     assert layers_module._plate_words(1, fill, lbl, fill, np.array([True, False])) == []
+
+
+GOLD7 = ((0.0, (255, 251, 230)), (0.18, (251, 224, 138)), (0.4, (225, 169, 58)), (0.5, (122, 78, 18)),
+         (0.54, (244, 207, 106)), (0.78, (255, 240, 176)), (1.0, (176, 122, 34)))
+
+
+def _gold_text(ground: np.ndarray, size: int, resample, blur: float = 0.0, jpeg: int | None = None):
+    """縁の無い「第一章」を、中ほどに暗い銅色の帯のある金の 7 色の縦のグラデで ground の上に 3 倍で描いて縮めた画と、塗りの形と、暗い帯の形。"""
+    height, width = ground.shape[:2]
+    font = ImageFont.truetype(str(FONTS / "NotoSerifJP-Black.otf"), size * 3)
+    mask = Image.new("L", (width * 3, height * 3), 0)
+    ImageDraw.Draw(mask).text((90, 60), "第一章", font=font, fill=255)
+    ys = np.nonzero(np.asarray(mask).max(axis=1))[0]
+    t = np.clip((np.arange(height * 3) - ys[0]) / (ys[-1] - ys[0]), 0, 1)
+    ramp = np.stack([np.interp(t, [p for p, _ in GOLD7], [c[k] for _, c in GOLD7]) for k in range(3)], axis=1)
+    layer = Image.fromarray(np.dstack([np.broadcast_to(ramp[:, None, :], (height * 3, width * 3, 3)).astype(np.uint8), np.asarray(mask)]), "RGBA")
+    image = Image.fromarray(ground).convert("RGBA").resize((width * 3, height * 3), Image.NEAREST)
+    image.alpha_composite(layer)
+    out = image.convert("RGB").resize((width, height), resample).filter(ImageFilter.GaussianBlur(blur))
+    if jpeg:
+        buf = io.BytesIO()
+        out.save(buf, "JPEG", quality=jpeg)
+        out = Image.open(buf).convert("RGB")
+    fill = np.asarray(mask.resize((width, height), resample)) >= 128
+    rows = np.nonzero(fill.any(axis=1))[0]
+    mid = int(rows[0] + 0.5 * (rows[-1] - rows[0]))
+    dark = fill.copy()
+    dark[:mid - 3] = False
+    dark[mid + 4:] = False
+    return np.asarray(out), fill, dark
+
+
+def test_dark_band_of_a_gold_fill_without_a_border_stays_in_the_fill_on_a_plate() -> None:
+    # 板の上の縁の無い金のグラデの字は、グラデの色の山をまとめた塗りの候補が縁の無いことで捨てられ、
+    # 中ほどの暗い銅色の帯が塗りから落ちた。JPEG のにじみで板より暗い輪ができ、それを縁と取ってもいた
+    from telopscope.pipeline import _plate_ground
+
+    rgb, fill, dark = _gold_text(np.full((200, 620, 3), (15, 13, 47), np.uint8), 140, Image.BOX, blur=0.5, jpeg=88)
+    ground = _plate_ground(rgb)
+    assert ground is not None, "前提: 板の地が一色に読める"
+    best = max(decompose_candidates(rgb, top=3, ground=ground), key=lambda d: (d.labels == len(d.modes) - 1)[dark].mean())
+    got = best.labels == len(best.modes) - 1
+    assert got[dark].mean() > 0.6, "暗い銅色の帯を塗りから落とした"
+    assert len(best.modes) == 1, f"板のそばの暗い輪を縁と取った: {[m.rgb.astype(int).tolist() for m in best.modes]}"
+    assert (got & ~fill).sum() < 0.01 * fill.sum()
+
+
+def test_a_gold_fill_without_a_border_does_not_spread_into_a_smooth_ground_of_its_own_colour() -> None:
+    xs = np.linspace(0, 1, 620)[None, :, None]
+    ground = np.broadcast_to(((1 - xs) * np.array([70, 40, 20]) + xs * np.array([200, 150, 90])).astype(np.uint8), (200, 620, 3)).copy()
+    rgb, fill, _ = _gold_text(ground, 130, Image.LANCZOS)
+    for dec in decompose_candidates(rgb, top=3):
+        got = dec.labels == len(dec.modes) - 1
+        assert (got & ~fill).sum() < 0.02 * fill.sum(), "縁の無いグラデの塗りが、同じ色を含むなめらかな背景へ広がった"
+
+
+def test_a_gradient_without_a_border_does_not_take_a_pale_icon_apart_from_the_text() -> None:
+    # コメントのカードでは、青い字の輪郭のにじみと同じ水色のアイコンが字の左にある。グラデの色の山を
+    # まとめた塗りが、にじみと一緒に離れたアイコンまで塗りに足した
+    from telopscope.pipeline import _plate_ground
+
+    font = ImageFont.truetype(str(FONTS / "BIZUDPGothic-Bold.ttf"), 180)
+    image = Image.new("RGB", (2340, 330), (252, 252, 252))
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((30, 24, 276, 270), fill=(163, 182, 241))
+    draw.ellipse((111, 66, 195, 150), fill=(252, 252, 252))
+    draw.ellipse((66, 168, 240, 330), fill=(252, 252, 252))
+    draw.text((330, 45), "今日はいい天気になった", font=font, fill=(21, 106, 226))
+    rgb = np.asarray(image.resize((780, 110), Image.BOX))
+    for dec in decompose_candidates(rgb, top=3, ground=_plate_ground(rgb)):
+        got = dec.labels == len(dec.modes) - 1
+        assert not (got[:, 105:].any() and got[:, :100].any()), "字の塗りに離れたアイコンを足した"
