@@ -1409,3 +1409,16 @@ def test_lost_rim_without_width_is_not_restored(monkeypatch: pytest.MonkeyPatch)
     assert layers_module._rim_run([0, 11, 18], None, None, modes, None, 60)[0] == [0, 11, 12], "残った縁の無い所の幅 0 の縁(JPEG の画像の赤い縁)まで戻さなかった"
     got["width"] = 2.0
     assert layers_module._rim_run([0, 11, 18], None, None, modes, None, 60, outer=True)[0] == [0, 11, 13], "前提: 幅のある細い縁は戻す"
+
+
+def test_background_is_repainted_out_to_a_dropped_soft_band_only_when_the_band_is_dark() -> None:
+    from telopscope import layers as layers_module
+
+    colors = [(254, 254, 254), (117, 188, 252), (16, 16, 18), (37, 92, 134)]
+    modes = [layers_module.Mode(lab=to_lab(np.asarray(c, np.uint8).reshape(1, 1, 3))[0, 0], rgb=np.asarray(c, np.float32), count=100)
+             for c in colors]
+    dark = [[0, 0, 7], [1, 7, 17], [2, 18, 21]]
+    assert layers_module._soft_reach(dark, dark[:2], modes) == 21.0, "外側がぼけて落とした黒い帯の幅まで背景を塗り直さなかった"
+    glow = [[0, 0, 5], [3, 6, 8], [2, 13, 17]]
+    assert layers_module._soft_reach(glow, glow[:1], modes) is None, "落とした色の付いた光彩の幅まで背景を塗り直し、隣の行の字を消した"
+    assert layers_module._soft_reach(dark, dark, modes) is None, "前提: 何も落としていなければ塗り直しは広げない"

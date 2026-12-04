@@ -955,6 +955,15 @@ def _fades_out(lab, inside, color_lab, end, max_dist, ends=None):
     return spread is not None and spread > EDGE_MAX_SPREAD
 
 
+SOFT_BAND_MAX_L = 30.0
+
+
+def _soft_reach(runs, cut, modes):
+    if len(cut) >= len(runs) or modes[runs[len(cut)][0]].lab[0] >= SOFT_BAND_MAX_L:
+        return None
+    return float(runs[-1][2])
+
+
 def _cut_faded_runs(runs, lab, fill, modes, max_dist, wide=None):
     for j, r in enumerate(runs):
         k = (wide or {}).get((r[0], r[1]), r[0])
@@ -1541,7 +1550,7 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
 
             ranked = kept(sharp)
             cut = _cut_faded_runs(sharp, lab, fill, modes, max_dist, wide)
-            soft = wide_end if wide_end is not None else float(runs[-1][2]) if len(cut) < len(runs) else None
+            soft = wide_end if wide_end is not None else _soft_reach(runs, cut, modes)
             runs = kept(cut)
             ring_px = sum(profile[b][2] * explained(r, ranked[-1]) for r in ranked for b in range(r[1], r[2]))
             shifted = _shifted_read(lab, fill, lbl, modes, grad, max_dist, assign_de) if len(runs) < whole else None
