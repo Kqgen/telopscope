@@ -63,6 +63,19 @@ def test_choose_effect_decides_a_near_tie_by_direction_then_by_parameter_count()
     assert effects.choose_effect(far)["kind"] == "glow"
 
 
+def test_choose_effect_leaves_out_of_a_near_tie_a_glow_that_explains_its_own_ring_far_less_than_the_shadow() -> None:
+    glow_on_background = [_cand("shadow", 0.00768, 0.66, 4, directional=False, shift=0.591, contrast=19.9),
+               _cand("shadow", 0.00769, 0.70, 4, directional=False, shift=0.613, contrast=21.0),
+               _cand("extrude", 0.00794, 0.72, 8, directional=False, shift=0.0),
+               _cand("glow", 0.00752, 0.32, 6, directional=True, shift=0.0701, contrast=9.7)]
+    chosen = effects.choose_effect(glow_on_background)
+    assert chosen["kind"] == "shadow" and chosen["loss"] == 0.00768
+    real_glow = [_cand("shadow", 0.00955, 0.59, 4, directional=False), _cand("glow", 0.00920, 0.62, 6, directional=True)]
+    assert effects.choose_effect(real_glow)["kind"] == "glow"
+    half = [_cand("shadow", 0.00768, 0.70, 4, directional=False), _cand("glow", 0.00752, 0.36, 6, directional=True)]
+    assert effects.choose_effect(half)["kind"] == "glow"
+
+
 def test_common_shift_is_the_share_of_the_difference_that_is_one_shared_color_change() -> None:
     one_way = np.tile([0.2, -0.1, 0.05], (40, 1))
     assert effects.common_shift(one_way) == pytest.approx(1.0)

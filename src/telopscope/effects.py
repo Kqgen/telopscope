@@ -9,6 +9,7 @@ from .rim import FIT_TOL as MIN_REACH
 SECTORS = 8
 MIN_GAIN = 0.2
 TIE = 0.05
+TIE_GAIN_SHARE = 0.5
 ONE_SIDED = 2.0
 SECTOR_MIN_PIXELS = 30
 MIN_SHIFT = 0.07
@@ -63,14 +64,16 @@ def core_reach(outside_dist: np.ndarray, core: np.ndarray, pct: float = REACH_PC
 
 
 def choose_effect(cands: list[dict], min_gain: float = MIN_GAIN, tie: float = TIE, min_shift: float = MIN_SHIFT,
-                  min_contrast: float = MIN_CONTRAST, min_reach: float = MIN_REACH) -> dict | None:
+                  min_contrast: float = MIN_CONTRAST, min_reach: float = MIN_REACH, tie_gain_share: float = TIE_GAIN_SHARE) -> dict | None:
     eligible = [c for c in cands if not c["pinned"] and c["gain"] >= min_gain and c["shift"] >= min_shift and c["contrast"] >= min_contrast
                 and c["reach"] > min_reach]
     if not eligible:
         return None
     best = min(eligible, key=lambda c: c["loss"])
     near = [c for c in eligible if c["loss"] <= best["loss"] * (1 + tie)]
+    top_gain = max(c["gain"] for c in near)
+    near = [c for c in near if c["gain"] >= tie_gain_share * top_gain]
     if len(near) == 1:
-        return best
+        return near[0]
     pool = [c for c in near if c["directional"]] or near
     return min(pool, key=lambda c: (c["params"], c["loss"]))
