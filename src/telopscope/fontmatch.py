@@ -287,6 +287,9 @@ LINE_CUT_WINDOW = 0.35
 LINE_CUT_DEPTH = 0.35
 LINE_MIN_INK = 0.3
 LINE_HOLE = 1.0
+LINE_TALL_SHARE = 0.7
+LINE_CROSS_SHARE = 0.2
+HALF_WIDTH = {"N", "Na", "H"}
 
 
 def text_lines(text: str) -> list[str]:
@@ -304,7 +307,11 @@ def _runs(on: np.ndarray) -> list[tuple[int, int]]:
     return runs
 
 
-def line_bands(a: np.ndarray, k: int, thr=0.5) -> list[tuple[int, int]] | None:
+def _text_width(text: str) -> float:
+    return sum(0.5 if unicodedata.east_asian_width(ch) in HALF_WIDTH else 1.0 for ch in text)
+
+
+def line_bands(a: np.ndarray, k: int, thr=0.5, widths: list[float] | None = None, min_ink=LINE_MIN_INK) -> list[tuple[int, int]] | None:
     rows = (a >= thr).sum(axis=1).astype(np.float32)
     if k < 2 or rows.max() <= 0:
         return None
@@ -325,8 +332,8 @@ def line_bands(a: np.ndarray, k: int, thr=0.5) -> list[tuple[int, int]] | None:
         cuts.append(int(min(range(lo, hi), key=lambda y: (smooth[y], abs(y - c)))))
     cuts.append(bottom)
     bands = list(zip(cuts[:-1], cuts[1:]))
-    ink = [float(rows[y0:y1].sum()) for y0, y1 in bands]
-    if min(ink) < LINE_MIN_INK * max(ink):
+    ink = [float(rows[y0:y1].sum()) / (widths[i] if widths else 1.0) for i, (y0, y1) in enumerate(bands)]
+    if min(ink) < min_ink * max(ink):
         return None
     body = float(np.median(rows[top:bottom][on[top:bottom]]))
     if any(smooth[c] > LINE_CUT_DEPTH * body for c in cuts[1:-1]):
@@ -361,16 +368,59 @@ def _whole_line(a: np.ndarray, band: tuple[int, int], thr=0.5) -> bool:
     return int(np.diff(cols).max()) - 1 <= LINE_HOLE * (y1 - y0)
 
 
+def _crossing_pieces(tops: np.ndarray, bottoms: np.ndarray) -> np.ndarray:
+    ys = [y for y in range(int(tops.min()) + 1, int(bottoms.max())) if (bottoms <= y).any() and (tops >= y).any()]
+    if not ys:
+        return np.zeros(0, np.int64)
+    y = min(ys, key=lambda y: int(((tops < y) & (bottoms > y)).sum()))
+    return np.nonzero((tops < y) & (bottoms > y))[0] + 1
+
+
+def wrapped_lines(a: np.ndarray, text: str, thr=0.5) -> tuple[list[str], np.ndarray] | None:
+    text = text.strip()
+    if len(text) < 2:
+        return None
+    count, lab, stats, _ = cv2.connectedComponentsWithStats((a >= thr).astype(np.uint8), connectivity=8)
+    if count < 2:
+        return None
+    tops = stats[1:, cv2.CC_STAT_TOP]
+    cross = _crossing_pieces(tops, tops + stats[1:, cv2.CC_STAT_HEIGHT])
+    if len(cross) <= LINE_CROSS_SHARE * (count - 1):
+        a = np.where(np.isin(lab, cross), 0, a)
+    bands = line_bands(a, 2, thr, min_ink=0.0)
+    if bands is None:
+        return None
+    ink = a >= thr
+    mid = (bands[0][1] + bands[1][0]) // 2
+    heights, spans = [], []
+    for part in (ink[:mid], ink[mid:]):
+        ys, xs = np.nonzero(part.any(axis=1))[0], np.nonzero(part.any(axis=0))[0]
+        if len(ys) == 0:
+            return None
+        heights.append(int(ys[-1] + 1 - ys[0]))
+        spans.append(float(xs[-1] + 1 - xs[0]))
+    if min(heights) < LINE_TALL_SHARE * max(heights):
+        return None
+    total, share = _text_width(text), spans[0] / sum(spans)
+    n = min(range(1, len(text)), key=lambda j: abs(_text_width(text[:j]) / total - share))
+    lines = [text[:n].strip(), text[n:].strip()]
+    if not all(lines):
+        return None
+    return lines, a
+
+
 def focus_line(alpha: np.ndarray, text: str) -> tuple[np.ndarray, str]:
     lines = text_lines(text)
-    bands = line_bands(alpha, len(lines)) if len(lines) > 1 else None
+    wrapped = wrapped_lines(alpha, text) if len(lines) == 1 else None
+    lines, shape = wrapped or (lines, alpha)
+    bands = line_bands(shape, len(lines), widths=[_text_width(line) for line in lines]) if len(lines) > 1 else None
     if bands is None:
         return alpha, text
-    whole = [i for i, band in enumerate(bands) if _whole_line(alpha, band)] or list(range(len(lines)))
+    whole = [i for i, band in enumerate(bands) if _whole_line(shape, band)] or list(range(len(lines)))
     i = max(whole, key=lambda j: (len(lines[j]), -j))
     y0, y1 = bands[i]
-    out = np.zeros_like(alpha)
-    out[y0:y1] = alpha[y0:y1]
+    out = np.zeros_like(shape)
+    out[y0:y1] = shape[y0:y1]
     return out, lines[i]
 
 

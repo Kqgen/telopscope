@@ -14,6 +14,7 @@ from telopscope import fontmatch as fm
 
 FONTS = Path(__file__).resolve().parent / "fonts"
 FONT = FONTS / "BIZUDPGothic-Bold.ttf"
+WRAP_FONTS = [FONT]
 LONG_FIRST = ("まさか わたしが一番重いとは", "思いませんでした")
 LONG_SECOND = ("じゃあ世の中に もし", "わたしは軽いと思ってるけど")
 SIZE = 64
@@ -80,3 +81,67 @@ def test_one_line_text_is_left_as_it_is() -> None:
     alpha = _two_lines(LONG_SECOND[1:], SIZE, gap=24)
     got, text = fm.focus_line(alpha, LONG_SECOND[1])
     assert text == LONG_SECOND[1] and got is alpha
+
+
+CARD = ("アンケートしてみた？８割は賛成だった", "ぞ")
+COMMENT = ("どこまで本気で言ってるのかわから", "なくて怖い")
+SHORT_FIRST = ("よかった", "みんなが最後まで見てくれてよかった")
+
+
+def _wrapped(lines: tuple[str, ...], size: int, gap: int, icon: float = 0.0, caption: str = "", face: Path = FONT,
+             ring: bool = False) -> np.ndarray:
+    font = ImageFont.truetype(str(face), size)
+    left = 40 + (2 * size if icon else 0)
+    canvas = (int(max(font.getlength(t) for t in lines)) + left + 40, (len(lines) + bool(caption)) * (size + gap) + 80)
+    img = Image.new("L", canvas, 0)
+    draw = ImageDraw.Draw(img)
+    for i, t in enumerate(lines):
+        draw.text((left, 40 + i * (size + gap)), t, font=font, fill=255)
+    if icon:
+        mid = 40 + (len(lines) * (size + gap) - gap) // 2
+        draw.ellipse((30, mid - size * icon / 2, 30 + size * 1.4, mid + size * icon / 2), fill=255)
+        if ring:
+            for inset, fill in ((6, 0), (12, 255)):
+                draw.ellipse((30 + inset, mid - size * icon / 2 + inset, 30 + size * 1.4 - inset, mid + size * icon / 2 - inset), fill=fill)
+    if caption:
+        draw.text((left, 40 + len(lines) * (size + gap)), caption, font=ImageFont.truetype(str(face), size * 2 // 5), fill=255)
+    return np.asarray(img, np.float32) / 255.0
+
+
+@pytest.mark.parametrize("face", WRAP_FONTS, ids=lambda f: f.stem)
+@pytest.mark.parametrize("lines,icon,ring", [(CARD, 1.4, False), (CARD, 1.0, False), (CARD, 1.4, True), (COMMENT, 0.0, False)],
+                         ids=["card_with_icon", "card_with_small_icon", "card_with_ring_icon", "comment"])
+def test_text_without_a_line_break_is_split_where_the_screen_wrapped_it(tmp_path: Path, face: Path, lines: tuple[str, str], icon: float,
+                                                                         ring: bool) -> None:
+    alpha = _wrapped(lines, SIZE, gap=14, icon=icon, face=face, ring=ring)
+    text = "".join(lines)
+    got = fm.wrapped_lines(alpha, text)
+    assert got is not None and got[0] == list(lines)
+    focus, line = fm.focus_line(alpha, text)
+    assert line == lines[0]
+    assert not icon or not (focus[:, :40 + SIZE] >= 0.5).any()
+    (tmp_path / face.name).write_bytes(face.read_bytes())
+    best = fm.match_fonts(alpha, text, top=1, font_dirs=[tmp_path])[0]
+    assert abs(best["size"] - SIZE) <= 0.05 * SIZE
+    assert best["iou"] >= 0.85
+
+
+@pytest.mark.parametrize("face", WRAP_FONTS, ids=lambda f: f.stem)
+def test_a_one_line_text_is_not_split_where_few_pieces_cross(face: Path) -> None:
+    text = "".join(LONG_SECOND)
+    alpha = _wrapped((text,), SIZE, gap=14, face=face)
+    assert fm.wrapped_lines(alpha, text) is None
+
+
+@pytest.mark.parametrize("face", WRAP_FONTS, ids=lambda f: f.stem)
+def test_small_writing_below_one_line_is_not_taken_as_its_wrapped_end(face: Path) -> None:
+    alpha = _wrapped(CARD[:1], SIZE, gap=14, caption="29d 23h   29d 23h   29d 22h", face=face)
+    assert fm.wrapped_lines(alpha, CARD[0]) is None
+    assert fm.focus_line(alpha, CARD[0])[1] == CARD[0]
+
+
+def test_a_short_first_line_is_weighed_by_its_character_count() -> None:
+    alpha = _two_lines(SHORT_FIRST, SIZE, gap=24)
+    assert fm.line_bands(alpha, 2) is None
+    _, line = fm.focus_line(alpha, "\n".join(SHORT_FIRST))
+    assert line == SHORT_FIRST[1]
