@@ -430,6 +430,26 @@ def test_thin_border_and_a_same_color_hard_shadow_are_read_as_a_border_and_a_sha
     assert result["glow"] is None and result["extrude"] is None, result
 
 
+def hard_shadow_on_wood() -> np.ndarray:
+    yy, xx = np.indices((H, W))
+    grain = 0.5 + 0.5 * np.sin((xx * 0.9 + yy * 2.4) / 9.0 + 2.0 * np.sin(xx / 57.0))
+    out = np.stack([110 + 40 * grain, 78 + 30 * grain, 52 + 20 * grain], -1).astype(np.float32)
+    out = np.clip(out + np.random.default_rng(7).normal(0, 4, out.shape), 0, 255)
+    out = _over(out, _mask("マジでいらない", 100, 15, 0, 9) * 0.65, (0, 0, 0))
+    out = _over(out, _mask("マジでいらない", 100, 15), (110, 185, 250))
+    out = _over(out, _mask("マジでいらない", 100, 8), (250, 252, 254))
+    return _over(out, _mask("マジでいらない", 100, 0), (26, 25, 25))
+
+
+@slow
+def test_a_hard_shadow_straight_below_on_wood_grain_is_read_as_a_shadow_not_a_glow() -> None:
+    result = _analyze(hard_shadow_on_wood())
+    shadow = result["shadow"]
+    assert shadow is not None, result
+    assert abs(shadow["dx"]) <= 1.5 and abs(shadow["dy"] - 9) <= 1.5 and shadow["blur"] <= 2.5, shadow
+    assert result["glow"] is None and result["extrude"] is None, result
+
+
 def test_shadow_seed_is_the_offset_the_cross_sections_measured_when_there_is_one() -> None:
     scores = [(0.9, 3, 0), (0.8, 2, 1), (0.7, 1, 1), (0.6, 0, 2)]
     assert fit_module.shadow_seeds(scores, None, 30) == [(3, 0), (2, 1), (1, 1)]

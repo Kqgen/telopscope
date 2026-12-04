@@ -17,6 +17,7 @@ from .colorfit import deepest_core
 from .effects import (BEYOND, CORE, MIN_GAIN, ONE_SIDED, SECTOR_MIN_PIXELS, SECTORS, choose_effect, common_shift, core_reach, ring_asymmetry,
                       sector_contrast, sector_index)
 from .layers import LayerDecomposition, to_lab
+from .miter import choose_joins
 from .rim import FIT_TOL as EXCESS_TOL
 from .rim import SPREAD_TAIL
 
@@ -29,6 +30,11 @@ SUB_PIXEL_L_MARGIN = 3.0
 _DEBUG = False
 # 比較実験用の切り替え。chroma: 'auto'|'off'|'on'、tight: 層の当てはめを周辺だけの背景で行うか
 OPTS = dict(chroma="auto", tight=True, subsample=True)
+HARD_BLUR = 2.0
+HARD_REACH = 12
+HARD_STEP = 2
+EFFECT_BG_MIN = 0.02
+EFFECT_BG_PAD = 2
 
 
 @dataclass
@@ -193,12 +199,15 @@ def merge_same_color(widths, colors, max_de=10.0, offsets=None):
     return [_border_record(float(w), c, o) for w, c, o in out]
 
 
-def attach_border_specs(borders, kept_colors, layer_colors, specs):
+def attach_border_specs(borders, kept_colors, layer_colors, specs, joins=None):
     if len(borders) != len(kept_colors):
         return
     layer_of = {id(c): k for k, c in enumerate(layer_colors)}
     for b, c in zip(borders, kept_colors):
-        b["color"] = specs[layer_of[id(c)]]
+        k = layer_of[id(c)]
+        b["color"] = specs[k]
+        if joins and k < len(joins) and joins[k] == "miter":
+            b["join"] = "miter"
 
 
 def _border_record(width, color, offset):
@@ -357,6 +366,8 @@ class Model:
             mask |= self.region  # 共通領域はすべて背景を推定し直す(説明できなかったテロップは誤差になる)
         # 背景は2通り持つ。tight: テロップに隠れた所だけ推定し、外は観測そのまま(層の当てはめ用)
         # wide: 影が落ちうる範囲まで推定し直す(影の当てはめ用)
+        self.img8 = img
+        self.wide_mask = mask
         self.bg_wide = cv2.inpaint(img, mask.astype(np.uint8), 7, cv2.INPAINT_TELEA).astype(np.float32) / 255.0
         tight = ndi.binary_dilation(telop | hole, iterations=3)
         if self.region is not None:
@@ -368,6 +379,22 @@ class Model:
         self.paint_fill()
         self.roi = self.roi_tight
         self.chroma = False
+
+    def effect_alpha(self, widths, eff):
+        a = np.zeros(self.alpha_fill.shape, np.float32)
+        for e in _effect_list(eff):
+            a = np.maximum(a, np.asarray(self.effect(widths, e)[0], np.float32))
+        return a
+
+    def shrink_wide_background(self, widths, eff):
+        telop = self.dec.labels >= 0
+        covs = self.covs_for(widths)
+        drawn = telop | (~self.dec.outside & ~telop) | ((covs[0] if covs else self.alpha_fill) > 0)
+        keep = ndi.binary_dilation(drawn, iterations=3) | ndi.binary_dilation(self.effect_alpha(widths, eff) > EFFECT_BG_MIN, iterations=EFFECT_BG_PAD)
+        if self.region is not None:
+            keep |= self.region
+        mask = self.wide_mask & keep
+        self.bg_wide = cv2.inpaint(self.img8, mask.astype(np.uint8), 7, cv2.INPAINT_TELEA).astype(np.float32) / 255.0
 
     def paint_fill(self):
         if self.fill_parts is not None:
@@ -746,11 +773,13 @@ def _local_gain(m, widths, eff, region):
     return 1 - m.loss_on(region, widths, eff) / max(base, 1e-9)
 
 
-def effect_evidence(m, widths, eff, residual):
+def effect_evidence(m, widths, eff, residual, exclude=None):
     a, _ = m.effect(widths, eff)
     covs = m.covs_for(widths)
     outer = covs[0] if covs else m.alpha_fill
     region = (a > 0.08) & (outer < 0.3)
+    if exclude is not None:
+        region &= ~exclude
     core = region & (a >= CORE * float(a.max()))
     near, far = BEYOND
     beyond = ndi.binary_dilation(region, iterations=far) & ~ndi.binary_dilation(region, iterations=near) & (outer < 0.3)
@@ -768,7 +797,7 @@ def ring_profile(m, widths, reach=14.0, n=SECTORS):
     return [None if (ring & (sectors == k)).sum() < SECTOR_MIN_PIXELS else float(base[ring & (sectors == k)].mean()) for k in range(n)]
 
 
-def try_extrude_glow(m, widths, shadow, roi_wide, shadow_cand=None):
+def try_extrude_glow(m, widths, shadow, roi_wide, shadow_cand=None, hard=None):
     """立体の影(片側に連続して伸びる)・光彩(全方向にぼけて広がる)・落ち影の候補(shadow_cand)を、どれも
     効果なしから当てた誤差で比べ、採る効果を返す(無ければ None)。shadow は立体の影の初期値の手掛かりに使う落ち影。
     色を問わないよう、残差の大きさ(明暗どちらでも)で向きを測る。
@@ -839,7 +868,7 @@ def try_extrude_glow(m, widths, shadow, roi_wide, shadow_cand=None):
         else:
             cands.append((m.loss(widths, g), g, _local_gain(m, widths, g, _effect_region(m, widths, g)), sym))
 
-    pool = [] if shadow_cand is None else [shadow_cand]
+    pool = ([] if shadow_cand is None else [shadow_cand]) + ([] if hard is None else [hard])
     for l, e, gain, _ in cands:
         if e["kind"] == "extrude" and e["p"][1] < 2.5:
             continue
@@ -852,6 +881,11 @@ def try_extrude_glow(m, widths, shadow, roi_wide, shadow_cand=None):
     for c in pool:
         c["directional"] = (not one_sided) if c["kind"] == "glow" else one_sided
         c["shift"], c["contrast"], c["reach"] = effect_evidence(m, widths, c["e"], unexplained)
+    if hard is not None:
+        hard_reach = ndi.binary_dilation(m.effect_alpha(widths, hard["e"]) > EFFECT_BG_MIN, iterations=EFFECT_BG_PAD)
+        for c in pool:
+            if c is not hard and c["kind"] in ("glow", "extrude"):
+                c["shift"], c["contrast"], c["reach"] = effect_evidence(m, widths, c["e"], unexplained, hard_reach)
     chosen = choose_effect(pool)
     if _DEBUG:
         print("effect pool", [(c["kind"], round(c["loss"], 5), round(c["gain"], 2), c["params"], c["directional"], round(c["shift"], 3),
@@ -919,6 +953,31 @@ class _Progress:
         if self.count % 10 == 0:
             low, high, expected, detail = self.phase
             self.report(low + (high - low) * (1 - float(np.exp(-self.count / expected))), msg(detail))
+
+
+def _hard_shadow_cand(m, widths, black):
+    best = None
+    for dy in range(-HARD_REACH, HARD_REACH + 1, HARD_STEP):
+        for dx in range(-HARD_REACH, HARD_REACH + 1, HARD_STEP):
+            if dx or dy:
+                l = m.loss(widths, black([dx, dy, 0.5, 0.8]))
+                if best is None or l < best[0]:
+                    best = (l, dx, dy)
+    if best is None:
+        return None
+    _, dx0, dy0 = best
+    b4 = [(dx0 - HARD_STEP, dx0 + HARD_STEP), (dy0 - HARD_STEP, dy0 + HARD_STEP), (0, HARD_BLUR), (0, 1)]
+    r = minimize(lambda x: m.loss(widths, black(x)), [dx0, dy0, 0.5, 0.8], method="Powell",
+                 bounds=b4, options=dict(xtol=0.05, ftol=1e-7, maxfev=300))
+    x = black(r.x)
+    sa, outer = m.shadow_alpha(widths, x)
+    where = (sa > 0.08) & (outer < 0.3)
+    gain = 1 - m.loss_on(where, widths, x) / max(m.loss_on(where, widths), 1e-9) if where.sum() >= 30 else 0.0
+    if _DEBUG:
+        print("hard shadow", np.round(r.x, 2).tolist(), "loss", round(float(r.fun), 6), "gain", round(gain, 3))
+    if np.hypot(x[0], x[1]) < 1.0 or _pinned(r.x[:2], b4[:2]):
+        return None
+    return dict(kind="shadow", e=x, loss=float(r.fun), gain=gain, params=4, pinned=False, bounds=b4)
 
 
 def _shadow_reach(widths, max_shadow: float, spread_limit: float, blur_limit: float) -> int:
@@ -1032,9 +1091,15 @@ def fit(img: np.ndarray, dec: LayerDecomposition, max_shadow=30, region=None, pr
                                params=7 if free_color else 4, pinned=False)
 
     # 2b) 落ち影・立体の影・光彩を、どれも効果なしから当てた誤差で比べて 1 つ採る
+    hard = _hard_shadow_cand(m, widths, black)
     if stages is not None:
         stages.enter("effects")
-    shadow = try_extrude_glow(m, widths, shadow_cand["e"] if shadow_cand else None, roi_wide, shadow_cand)
+    shadow = try_extrude_glow(m, widths, shadow_cand["e"] if shadow_cand else None, roi_wide, shadow_cand, hard)
+    if hard is not None and shadow is hard["e"]:
+        bounds4 = hard["bounds"]
+        bounds = bounds4 + [(0, 1)] * 3
+        free_color = False
+        geometry_bounds = bounds4[:2] + [(None, None)]
     if isinstance(shadow, dict) and shadow["kind"] == "glow":
         outer_glow = try_outer_glow(m, widths, shadow)
         if outer_glow is not None:
@@ -1055,6 +1120,7 @@ def fit(img: np.ndarray, dec: LayerDecomposition, max_shadow=30, region=None, pr
                 shadow_at_limit = _shadow_record(shadow)
                 shadow, widths = None, widths_before
     if shadow is not None:
+        m.shrink_wide_background(widths, shadow)
         m.use(True, roi_wide)
     else:
         m.use(False)  # 効果が無ければ層の仕上げは周りだけで行う
@@ -1082,16 +1148,17 @@ def fit(img: np.ndarray, dec: LayerDecomposition, max_shadow=30, region=None, pr
         y0, y1, x0, x1 = m.box
         tint = tint[y0:y1, x0:x1]
     specs = refine_layer_colors(m, widths, shadow, layers, vis, tint=tint)
+    joins = choose_joins(m, widths, shadow, SS)
     flat = [np.asarray(c).reshape(-1, 3).mean(axis=0) if np.ndim(c) == 3 else c for c in m.colors]
     if m.fill_parts is not None:
         flat[-1] = m.fill_palette[0]
     gloss, glossed_fill = fit_gloss(m)
     bevel, inner_shadow, relief_fill = fit_relief(m)
     final = m.loss(widths, shadow)
-    offsets = list(m.dec.offsets) if m.layer_dist is not None else [None] * nb
+    offsets = list(m.dec.offsets) if m.dec.offsets is not None else [None] * nb
     kept_w, kept_c, kept_o = drop_thin_layers(widths, flat[:-1], offsets, flat[-1], outside_color(m))
     borders = merge_same_color(kept_w, kept_c, offsets=kept_o)
-    attach_border_specs(borders, kept_c, flat[:-1], specs[:-1])
+    attach_border_specs(borders, kept_c, flat[:-1], specs[:-1], joins)
     fill = glossed_fill or relief_fill or specs[-1]
     return FitResult(
         fill=fill,

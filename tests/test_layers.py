@@ -906,6 +906,25 @@ def test_fill_ringed_by_every_component_of_its_border_stays_first() -> None:
     assert got[0][1] == 0, "縁のどの成分も塗りを囲む時は並びを変えない"
 
 
+def test_dark_strokes_keep_the_fill_when_white_rings_inside_their_counters_hold_no_stroke() -> None:
+    from scipy import ndimage as ndi
+
+    from telopscope.layers import _prefer_holed_fill
+
+    strokes = np.zeros((140, 560), bool)
+    for k in range(4):
+        x = 30 + k * 130
+        strokes[20:120, x:x + 100] = True
+        for cy in (28, 74):
+            for cx in (x + 8, x + 54):
+                strokes[cy:cy + 38, cx:cx + 38] = False
+    dist = ndi.distance_transform_edt(~strokes)
+    white = (dist > 0) & (dist <= 6)
+    dark = ((10.0, 1.0), 0, strokes, dist, None, [[1, 0, 6], [2, 7, 15]])
+    as_white = ((5.0, 1.0), 1, white, ndi.distance_transform_edt(~white), None, [])
+    assert _prefer_holed_fill([dark, as_white])[0][1] == 0, "黒い線の縁の白い輪を、穴に線を持たないからと塗りに選び直した"
+
+
 def test_letters_whose_outline_ring_is_taken_for_the_fill_are_not_its_border() -> None:
     from scipy import ndimage as ndi
 

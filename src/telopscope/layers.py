@@ -567,7 +567,8 @@ def _prefer_holed_fill(scored):
             continue
         cc, n = ndi.label(outer)
         ringed = sum(int((cc == c).sum()) for c in range(1, n + 1)
-                     if (ndi.binary_fill_holes(cc == c) & (cc != c) & fill).any())
+                     if (ndi.binary_fill_holes(cc == c) & (cc != c) & fill).any()
+                     or (ring & (cc == c)).sum() >= ENCLOSED_RING_AREA * (cc == c).sum())
         if ringed < ENCLOSED_RING_AREA * outer.sum():
             return [cand] + scored[:j] + scored[j + 1:]
     return scored
