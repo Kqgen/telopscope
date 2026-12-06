@@ -1515,6 +1515,24 @@ def _drop_unbordered(fill, runs, lbl):
     return fill if kept.sum() < (1 - POCKET_MAX_DROP) * fill.sum() else kept
 
 
+INSIDE_DE = 20.0
+
+
+def _unlabeled_inside(fill, border, lbl, lab):
+    to_bg = ndi.distance_transform_edt(~((lbl >= 0) & ~fill & ~border))
+    edge = fill & ~ndi.binary_erosion(fill)
+    inside = ndi.binary_opening((lbl < 0) & ~fill & (to_bg > np.median(to_bg[edge])), np.ones((3, 3)))
+    cc, _ = ndi.label(inside)
+    out = fill.copy()
+    for c, sl in enumerate(ndi.find_objects(cc), start=1):
+        win = tuple(slice(max(0, s.start - 3), s.stop + 3) for s in sl)
+        piece = cc[win] == c
+        near = ndi.binary_dilation(piece, iterations=3) & fill[win]
+        if near.any() and np.linalg.norm(lab[win][piece].mean(axis=0) - lab[win][near].mean(axis=0)) <= INSIDE_DE:
+            out[win] |= piece
+    return out
+
+
 OFF_LINE_BODY = 0.5
 OFF_LINE_OVERLAP = 0.5
 
@@ -1724,6 +1742,9 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
         bordered = _drop_off_line(_drop_unbordered(fill, runs, lbl))
         if bordered.sum() < fill.sum():
             fill, dist = bordered, ndi.distance_transform_edt(~bordered)
+        inner = _unlabeled_inside(fill, np.isin(lbl, np.nonzero(np.any([_STATE.similar[r[0]] for r in runs] + [np.zeros(len(modes), bool)], axis=0))[0]), lbl, lab)
+        if inner.sum() > fill.sum():
+            fill, dist = inner, ndi.distance_transform_edt(~inner)
         if runs or ground_modes is None:
             words, joined = _word_fills(t[1], fill, runs, lbl, cand, dist)
         else:

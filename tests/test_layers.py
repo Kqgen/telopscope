@@ -1614,9 +1614,9 @@ def test_a_gradient_without_a_border_does_not_take_a_pale_icon_apart_from_the_te
 GOLD5 = ((0.0, (253, 242, 191)), (0.29, (248, 209, 97)), (0.49, (169, 117, 32)), (0.56, (249, 222, 123)), (1.0, (183, 125, 39)))
 
 
-def _gold5_text(blob: bool, tilt: float = 0.0):
+def _gold5_text(blob: bool):
     """縁の付いた「黄金の一撃」を縦の金の 5 色のグラデで描き、JPEG にした画と、行の下半分だけにある離れた字の部分(「黄」の「八」)の形。
-    blob なら、字の右の上の方に、グラデの中ほどの暗い色の小さな四角を置く。tilt はグラデの傾き(1px 右へ進むごとに下がる px)。"""
+    blob なら、字の右の上の方に、グラデの中ほどの暗い色の小さな四角を置く。"""
     from scipy import ndimage as ndi
 
     width, height = 650, 190
@@ -1625,8 +1625,8 @@ def _gold5_text(blob: bool, tilt: float = 0.0):
     ImageDraw.Draw(mask).text((90, 60), "黄金の一撃", font=font, fill=255)
     glyph = np.asarray(mask) >= 128
     ys = np.nonzero(glyph.any(axis=1))[0]
-    yy, xx = np.mgrid[:height * 3, :width * 3]
-    t = np.clip((yy - ys[0] + tilt * (xx - width * 1.5)) / (ys[-1] - ys[0]), 0, 1)
+    yy = np.mgrid[:height * 3, :width * 3][0]
+    t = np.clip((yy - ys[0]) / (ys[-1] - ys[0]), 0, 1)
     ramp = np.stack([np.interp(t, [p for p, _ in GOLD5], [c[k] for _, c in GOLD5]) for k in range(3)], axis=2)
     image = np.zeros((height * 3, width * 3, 3), np.uint8) + np.array([90, 60, 30], np.uint8)
     if blob:
@@ -1681,3 +1681,79 @@ def test_a_piece_off_the_colour_of_its_rows_is_not_added_to_a_gold_gradient() ->
             continue
         got = dec.labels == len(dec.modes) - 1
         assert not got[:, 580:].any(), "同じ高さの塗りと色の違う離れた物を塗りに足した"
+
+
+def test_shaded_fill_beside_its_border_that_no_colour_took_stays_in_the_fill() -> None:
+    # ベベルの影で暗くなった「者」の縦の線の右の端が、塗りの色にも縁の色にも入らず(lbl -1)、
+    # 塗りから欠けて縁の色の切れ込みに描かれた
+    from scipy import ndimage as ndi
+
+    from telopscope.layers import _unlabeled_inside
+
+    lbl = np.full((120, 200), 2)
+    fill = np.zeros((120, 200), bool)
+    fill[30:100, 40:70] = True
+    fill[30:100, 76:106] = True
+    fill[30:50, 40:106] = True
+    lbl[ndi.binary_dilation(fill, iterations=8)] = 1
+    lbl[fill] = 0
+    pocket = np.zeros_like(fill)
+    pocket[40:60, 100:106] = True
+    fill &= ~pocket
+    lbl[pocket] = -1
+    fringe = np.zeros_like(fill)
+    fringe[30:100, 37:40] = True
+    lbl[fringe] = -1
+    gap = np.zeros_like(fill)
+    gap[55:95, 70:76] = True
+    hole = np.zeros_like(fill)
+    hole[40:70, 150:180] = True
+    lbl[ndi.binary_dilation(hole, iterations=8)] = 1
+    lbl[hole] = -1
+    counter = np.zeros_like(fill)
+    counter[60:75, 48:62] = True
+    fill &= ~counter
+    lbl[counter] = -1
+    seam = np.zeros_like(fill)
+    seam[55:95, 75] = True
+    lbl[seam] = -1
+    notch = np.zeros_like(fill)
+    notch[60:80, 64:70] = True
+    fill &= ~notch
+    lbl[notch] = -1
+    other = np.zeros_like(fill)
+    other[80:95, 80:100] = True
+    fill &= ~other
+    lbl[other] = 3
+    lab = np.zeros((120, 200, 3)) + (30.0, 10.0, 20.0)
+    lab[lbl == 1] = (16.0, 10.0, 25.0)
+    lab[fill] = (95.0, 0.0, 40.0)
+    lab[pocket | notch] = (80.0, 2.0, 45.0)
+    lab[counter] = (99.0, 0.0, 0.0)
+    lab[fringe | seam] = (85.0, 1.0, 42.0)
+    lab[other] = (85.0, 5.0, 45.0)
+    got = _unlabeled_inside(fill, lbl == 1, lbl, lab)
+    assert got[41:59, 100:105].all(), "縁より奥にある、どの色にも入らない塗りの端を塗りに戻さなかった"
+    assert got[60:80, 64:70].all(), "縁で埋まった細いすき間に接する、どの色にも入らない塗りの端を塗りに戻さなかった"
+    assert not got[gap].any(), "字の間の細いすき間の縁と、そこに付いた塗りに近い色の 1px のにじみを塗りに足した"
+    assert not got[fringe].any(), "ぼけたコマの、塗りと縁の間の 3px のにじみを塗りに足した"
+    assert not got[hole].any(), "縁に囲まれた、塗りに接しない色の無い所を塗りに足した"
+    assert not got[counter].any(), "細い縁の字の穴に見える、塗りと色の違う座布団の色を塗りに足した"
+    assert not got[other].any(), "塗りと別の色に分けた所を塗りに足した"
+
+
+def test_a_fill_without_a_border_does_not_take_the_ground_no_colour_took() -> None:
+    # 縁の無い字では、どの色にも入らない細かい模様の背景が塗りに接する。縁より奥かを測れないので塗りに戻さない
+    from scipy import ndimage as ndi
+
+    rng = np.random.default_rng(1)
+    ground = np.kron(rng.integers(40, 200, (50, 150, 3)).astype(np.uint8), np.ones((4, 4, 1), np.uint8))
+    mask = Image.new("L", (600, 200), 0)
+    ImageDraw.Draw(mask).text((40, 0), "回国", font=ImageFont.truetype(str(FONTS / "NotoSansJP-Bold.otf"), 150), fill=255)
+    letters = np.asarray(mask) >= 128
+    rgb = ground.copy()
+    rgb[letters] = 250
+    dec = decompose_candidates(rgb, top=1)[0]
+    got = dec.labels == len(dec.modes) - 1
+    assert (got & letters).sum() > 0.99 * letters.sum(), "前提: 白い字は塗りに入る"
+    assert (got & ~letters).sum() <= 0.001 * letters.sum(), "縁の無い字で、色の無い背景を塗りに足した"
