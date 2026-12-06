@@ -33,6 +33,30 @@ def test_bevel_fit_finds_the_light_direction_of_a_shaded_fill() -> None:
     assert abs(got["strength"] - truth["strength"]) < 0.05
 
 
+def test_a_chamfered_bevel_lights_the_slope_out_to_its_depth() -> None:
+    from telopscope import bevel
+
+    alpha = np.zeros((80, 80), np.float32)
+    alpha[10:70, 10:70] = 1
+    base = _flat(alpha, (0.5, 0.5, 0.5))
+    p = dict(blur=0.5, height=8.0, azimuth=180.0, elevation=45.0, strength=0.6, depth=8.0)
+    lit = bevel.shade(base, alpha, p)[40, :, 0] - 0.5
+    assert abs(lit[16]) > 0.05, "面取りの斜面（端から 6px）に照りが付かなかった"
+    assert abs(lit[40]) < 0.01, "面取りの奥の平らな所に照りが付いた"
+
+
+def test_bevel_fit_finds_the_depth_of_a_chamfered_bevel() -> None:
+    from telopscope import bevel
+
+    alpha = _text_alpha()
+    base = _flat(alpha, (0.85, 0.14, 0.12))
+    truth = dict(blur=2.1, height=6.0, azimuth=225.0, elevation=45.0, strength=0.6, depth=6.0)
+    img = bevel.shade(base, alpha, truth)
+    got = bevel.fit(img, base, alpha, alpha > 0.95)
+    assert got is not None and got.get("depth") == 6.0 and (got["blur"], got["height"], got["azimuth"]) == (2.1, 6.0, 225.0)
+    assert abs(got["strength"] - truth["strength"]) < 0.05
+
+
 def test_bevel_fit_returns_none_for_a_flat_fill_with_noise() -> None:
     from telopscope import bevel
 
