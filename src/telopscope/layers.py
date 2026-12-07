@@ -1250,10 +1250,26 @@ def _gradient_group(i, fill, links, lbl, cand, flat):
     return sorted(members), region
 
 
-def _apart_px(fill, base):
+APART_ROW_DE = 10.0
+APART_INNER = 2
+
+
+def _apart_px(fill, base, lab=None):
     cc, _ = ndi.label(fill)
     ids = np.unique(cc[base & fill])
-    return int((fill & ~base & ~np.isin(cc, ids[ids > 0])).sum())
+    apart = fill & ~base & ~np.isin(cc, ids[ids > 0])
+    if lab is None or not apart.any():
+        return int(apart.sum())
+    beside = ndi.binary_erosion(fill, iterations=APART_INNER) & ~base & ~apart
+    pieces, _ = ndi.label(apart)
+    left = 0
+    for k, sl in enumerate(ndi.find_objects(pieces), start=1):
+        piece = pieces == k
+        rows = beside[sl[0]]
+        if rows.any() and np.linalg.norm(lab[piece].mean(0) - lab[sl[0]][rows].mean(0)) < APART_ROW_DE:
+            continue
+        left += int(piece.sum())
+    return left
 
 
 def _adds_only_apart(fill, base):
@@ -1695,7 +1711,7 @@ def decompose_candidates(rgb: np.ndarray, top=3, assign_de=12.0, min_purity=0.7,
             if _DEBUG:
                 print("try", i, lab_to_rgb(modes[i].lab).astype(int), "ring", ring_px, "sharp", sharp_px, "fillpx", int(fill.sum()), "runs", runs)
             if gradient and not runs:
-                if not before or (plain_kept is not None and _apart_px(fill, plain_kept) >= 30):
+                if not before or (plain_kept is not None and _apart_px(fill, plain_kept, lab) >= 30):
                     continue
                 before = []
             if runs:

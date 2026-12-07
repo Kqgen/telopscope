@@ -120,3 +120,33 @@ def test_gloss_fit_searches_on_a_thinned_sample_and_measures_the_pick_on_every_p
     full = int((alpha > 0.95).sum())
     assert sizes[0] == sizes[-1] == full and max(sizes[1:-1]) < 2000
     assert (p["bottom"], p["curve"]) == (0.45, 0.08)
+
+
+def test_bevel_fit_searches_on_a_sample_and_measures_the_choice_on_every_pixel(monkeypatch) -> None:
+    from telopscope import bevel
+
+    alpha = _text_alpha()
+    base = _flat(alpha, (0.85, 0.14, 0.12))
+    truth = dict(blur=2.1, height=6.0, azimuth=225.0, elevation=45.0, strength=0.6, depth=6.0)
+    img = bevel.shade(base, alpha, truth)
+    calls = []
+    real = bevel._best
+    monkeypatch.setattr(bevel, "SEARCH_PX", 1000)
+    monkeypatch.setattr(bevel, "_best", lambda img, base, alpha, ys, xs, shapes: calls.append((len(ys), len(shapes))) or real(img, base, alpha, ys, xs, shapes))
+    got = bevel.fit(img, base, alpha, alpha > 0.95)
+    full = int((alpha > 0.95).sum())
+    assert calls[0][0] < 2000 and calls[0][1] > 1 and calls[-1] == (full, 1)
+    assert got is not None and got.get("depth") == 6.0 and (got["blur"], got["height"], got["azimuth"]) == (2.1, 6.0, 225.0)
+
+
+def test_bevel_fit_of_an_exact_match_does_not_take_the_root_of_a_negative_error() -> None:
+    import warnings
+
+    from telopscope import bevel
+
+    alpha = _text_alpha()
+    base = _flat(alpha, (0.85, 0.14, 0.12))
+    img = bevel.shade(base, alpha, dict(blur=2.1, height=6.0, azimuth=225.0, elevation=45.0, strength=0.6, depth=6.0))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        assert bevel.fit(img, base, alpha, alpha > 0.95) is not None

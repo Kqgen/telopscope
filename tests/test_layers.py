@@ -1757,3 +1757,39 @@ def test_a_fill_without_a_border_does_not_take_the_ground_no_colour_took() -> No
     got = dec.labels == len(dec.modes) - 1
     assert (got & letters).sum() > 0.99 * letters.sum(), "前提: 白い字は塗りに入る"
     assert (got & ~letters).sum() <= 0.001 * letters.sum(), "縁の無い字で、色の無い背景を塗りに足した"
+
+
+def _glow_text(text: str):
+    """縁の無い字を、上の白から下の濃い黄への縦のグラデで塗り、青い光彩を付けて紫がかった灰の地に 3 倍で描いて縮め、ぼかして JPEG にした画と塗りの形。"""
+    width, height = 1700, 260
+    font = ImageFont.truetype(str(FONTS / "NotoSerifJP-Black.otf"), 180 * 3)
+    mask = Image.new("L", (width * 3, height * 3), 0)
+    ImageDraw.Draw(mask).text((60, 60), text, font=font, fill=255)
+    m = np.asarray(mask)
+    ys = np.nonzero(m.max(axis=1))[0]
+    t = np.clip((np.arange(height * 3) - ys[0]) / (ys[-1] - ys[0]), 0, 1)
+    stops = ((0.0, (255, 255, 255)), (0.41, (254, 252, 220)), (1.0, (255, 252, 122)))
+    ramp = np.stack([np.interp(t, [p for p, _ in stops], [c[k] for _, c in stops]) for k in range(3)], axis=1)
+    glow = np.asarray(mask.filter(ImageFilter.MaxFilter(25)).filter(ImageFilter.GaussianBlur(15))).astype(np.float32) / 255
+    ground = np.full((height * 3, width * 3, 3), (118, 94, 108), np.float32)
+    ground = ground * (1 - glow[..., None]) + np.array([97, 182, 244], np.float32) * glow[..., None]
+    a = (m.astype(np.float32) / 255)[..., None]
+    big = ground * (1 - a) + ramp[:, None, :] * a
+    out = Image.fromarray(np.clip(big, 0, 255).astype(np.uint8)).resize((width, height), Image.BOX).filter(ImageFilter.GaussianBlur(0.6))
+    buf = io.BytesIO()
+    out.save(buf, "JPEG", quality=75)
+    out = Image.open(buf).convert("RGB")
+    return np.asarray(out), np.asarray(mask.resize((width, height), Image.BOX)) >= 128
+
+
+def test_a_stroke_lying_wholly_in_the_far_end_of_a_gradient_stays_in_the_fill() -> None:
+    # cyan_glow の「だ」の下の画は、縦のグラデの濃い黄の端の側だけにあり、似た色だけの塗りと 1 画素もつながらない。
+    # それを離れた塊と数えて、グラデの色の山をまとめた塗りの候補ごと捨て、字の下の黄色が塗りから落ちた
+    rgb, fill = _glow_text("経験だよ")
+    rows = np.nonzero(fill.any(axis=1))[0]
+    low = fill.copy()
+    low[: int(rows[0] + 0.8 * (rows[-1] - rows[0]))] = False
+    dec = decompose_candidates(rgb, top=1)[0]
+    got = dec.labels == len(dec.modes) - 1
+    assert got[low].mean() > 0.9, f"字の下の黄色い所を塗りから落とした: {got[low].mean():.2f}"
+    assert (got & ~fill).sum() < 0.03 * fill.sum()
